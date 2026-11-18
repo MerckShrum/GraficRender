@@ -1,0 +1,134 @@
+[camera]
+position = 0 9 -22
+rotation = 22 0 0
+fov = 55
+
+[terrain]
+size = 80
+resolution = 160
+height = 3.5
+frequency = 0.05
+seed = 7
+flat_radius = 6
+fade_radius = 18
+tile_size = 2
+grid_width = 0.05
+axis_length = 6
+tile_light = 0.62 0.62 0.62
+tile_dark = 0.42 0.42 0.42
+grid_color = 0.20 0.20 0.20
+
+[object]
+name = pyramid_large
+position = 7 0 5
+rotation = 0 18 0
+on_terrain = 1
+scale = 2.4 3.2 2.4
+color = 0.86 0.70 0.40
+
+vertices = 5
+-1 0 -1
+ 1 0 -1
+ 1 0  1
+-1 0  1
+ 0 1.5 0
+
+faces = 6
+0 1 2
+0 2 3
+0 4 1
+1 4 2
+2 4 3
+3 4 0
+
+[object]
+name = pyramid_left
+position = -9 0 4
+rotation = 0 -25 0
+on_terrain = 1
+scale = 1.5 2.0 1.5
+color = 0.78 0.60 0.34
+
+vertices = 5
+-1 0 -1
+ 1 0 -1
+ 1 0  1
+-1 0  1
+ 0 1.5 0
+
+faces = 6
+0 1 2
+0 2 3
+0 4 1
+1 4 2
+2 4 3
+3 4 0
+
+[object]
+name = pyramid_right
+position = 1.5 0 11
+rotation = 0 40 0
+on_terrain = 1
+scale = 1.1 1.6 1.1
+color = 0.92 0.78 0.50
+
+vertices = 5
+-1 0 -1
+ 1 0 -1
+ 1 0  1
+-1 0  1
+ 0 1.5 0
+
+faces = 6
+0 1 2
+0 2 3
+0 4 1
+1 4 2
+2 4 3
+3 4 0
+
+[object]
+name = pyramid_small
+position = 13 0 -4
+rotation = 0 -10 0
+on_terrain = 1
+scale = 0.7 1.0 0.7
+color = 0.70 0.52 0.30
+
+vertices = 5
+-1 0 -1
+ 1 0 -1
+ 1 0  1
+-1 0  1
+ 0 1.5 0
+
+faces = 6
+0 1 2
+0 2 3
+0 4 1
+1 4 2
+2 4 3
+3 4 0
+
+[object]
+name = pyramid_tall
+position = -4 0 12
+rotation = 0 8 0
+on_terrain = 1
+scale = 1.0 2.4 1.0
+color = 0.84 0.64 0.36
+
+vertices = 5
+-1 0 -1
+ 1 0 -1
+ 1 0  1
+-1 0  1
+ 0 1.5 0
+
+faces = 6
+0 1 2
+0 2 3
+0 4 1
+1 4 2
+2 4 3
+3 4 0ц
