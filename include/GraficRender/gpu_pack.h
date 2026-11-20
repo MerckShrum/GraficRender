@@ -6,16 +6,23 @@
 #ifndef GRAFICRENDER_GPU_PACK_H
 #define GRAFICRENDER_GPU_PACK_H
 
+#include "bvh.h"
 #include "gpu_types.h"
 #include "scene.h"
 
 #include <vector>
 
-/** @brief Геометрия всех объектов, склеенная в три массива. */
+/**
+ * @brief Геометрия всех объектов, перенесенная в мир и готовая к трассировке.
+ *
+ * Преобразование из локальных координат в мир выполняется один раз на CPU: объекты в сцене
+ * неподвижны, двигается только камера. Поэтому ядрам достаточно готовых мировых треугольников.
+ */
 struct PackedGeometry {
-    std::vector<GpuObject> objects;   ///< По одному элементу на объект сцены.
-    std::vector<GpuFloat4> vertices;  ///< Локальные вершины всех объектов подряд.
-    std::vector<GpuInt4> faces;       ///< Грани (a, b, c, номер объекта), индексы локальные.
+    std::vector<GpuMaterial> materials;   ///< Материал на каждый объект (индекс = номер объекта).
+    std::vector<GpuWorldTri> triangles;   ///< Все грани в мировых координатах (вырожденные отброшены).
+    std::vector<GpuLight> lights;         ///< Точечные источники света (объекты со светом).
+    Bvh bvh;                              ///< Дерево ускорения для лучей (по этим же треугольникам).
 };
 
 /** @brief Террейн, готовый к отправке на GPU. */
@@ -38,16 +45,31 @@ struct PackedTerrain {
 GpuCamera packCamera(const CameraData& camera, int width, int height);
 
 /**
+ * @brief Упаковывает один материал.
+ * @param material Материал из сцены.
+ * @return Материал в формате GPU (цвет остается в sRGB, перевод в линейный делает ядро).
+ */
+GpuMaterial packMaterial(const Material& material);
+
+/**
  * @brief Упаковывает все объекты сцены.
  *
- * Для каждого объекта строит три мировых оси (с учетом масштаба и поворота), записывает цвет
- * и диапазоны вершин/граней в общих массивах. Объекты с autoOrient получают выровненный
- * наружу обход граней.
+ * Переносит вершины каждого объекта в мир (масштаб, поворот, положение), собирает список
+ * мировых треугольников и строит по нему BVH. Объекты с autoOrient получают выровненный
+ * наружу обход граней. Для каждого объекта записывается его материал.
  *
  * @param scene Сцена.
- * @return Объекты, вершины и грани в форматах GPU.
+ * @return Материалы, мировые треугольники и дерево ускорения.
  */
 PackedGeometry packGeometry(const Scene& scene);
+
+/**
+ * @brief Упаковывает свет, небо и настройки трассировки.
+ * @param scene    Сцена (свет и настройки).
+ * @param geometry Упакованная геометрия (нужны число треугольников и узлов дерева).
+ * @return Параметры в формате GPU.
+ */
+GpuSceneParams packSceneParams(const Scene& scene, const PackedGeometry& geometry);
 
 /**
  * @brief Упаковывает террейн.

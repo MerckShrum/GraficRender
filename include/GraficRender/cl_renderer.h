@@ -22,7 +22,8 @@
  * cleanup() (или деструктор). Все методы вызываются из потока с текущим OpenGL-контекстом.
  *
  * За кадр запускаются два ядра из render_kernel.cl:
- * setup_triangles (подготовка граней) и render_kernel (отрисовка пикселей по плиткам).
+ * setup_triangles (проекция полигонов на экран) и render_kernel (видимость по плиткам, затем
+ * освещение, тени, отражения и преломления трассировкой лучей по BVH).
  */
 class CLRenderer {
 public:
@@ -96,10 +97,16 @@ private:
     void bindKernelArgs();
 
     /**
-     * @brief Загружает объекты, вершины и грани и создаёт буфер для готовых треугольников.
+     * @brief Загружает мировые треугольники, BVH и материалы и создает буфер для экранных треугольников.
      * @param geometry Упакованная геометрия (может быть пустой).
      */
     void uploadGeometry(const PackedGeometry& geometry);
+
+    /**
+     * @brief Загружает свет, небо и настройки трассировки.
+     * @param params Параметры сцены в формате GPU.
+     */
+    void uploadParams(const GpuSceneParams& params);
 
     /**
      * @brief Загружает параметры и карту высот террейна (или выключенную заглушку).
@@ -123,10 +130,13 @@ private:
 
     cl::Buffer pixelBuffer;           ///< Кадр в запасном режиме (без interop).
     cl::Buffer cameraBuffer;
-    cl::Buffer objectBuffer;
-    cl::Buffer vertexBuffer;
-    cl::Buffer faceBuffer;
-    cl::Buffer triangleBuffer;        ///< 2 слота на грань; пишет setup_triangles.
+    cl::Buffer materialBuffer;        ///< Материал на каждый объект.
+    cl::Buffer worldTriBuffer;        ///< Треугольники в мировых координатах.
+    cl::Buffer bvhNodeBuffer;         ///< Узлы BVH.
+    cl::Buffer lightBuffer;           ///< Точечные источники света (объекты-светильники).
+    cl::Buffer bvhOrderBuffer;        ///< Порядок треугольников в листьях BVH.
+    cl::Buffer paramsBuffer;          ///< Одна структура GpuSceneParams.
+    cl::Buffer triangleBuffer;        ///< Экранные треугольники, 2 слота на грань; пишет setup_triangles.
     cl::Buffer terrainBuffer;         ///< Одна структура GpuTerrain.
     cl::Buffer heightBuffer;          ///< (resolution+1)^2 высот.
     cl::ImageGL sharedImage;          ///< Текстура окна глазами OpenCL (при interop).
@@ -136,7 +146,7 @@ private:
     GpuCamera cameraStaging;
 
     int objectCount = 0;
-    int faceCount = 0;
+    int faceCount = 0;                ///< Число мировых треугольников (граней).
     int triangleCount = 0;            ///< = 2 * faceCount.
 
     std::vector<std::uint8_t> pixelData; ///< Кадр на CPU в запасном режиме.

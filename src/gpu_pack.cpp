@@ -5,6 +5,8 @@
 #include "GraficRender/gpu_pack.h"
 #include "GraficRender/math3d.h"
 
+#include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace {
@@ -53,6 +55,14 @@ GpuCamera packCamera(const CameraData& camera, int width, int height) {
     return packed;
 }
 
+GpuMaterial packMaterial(const Material& m) {
+    GpuMaterial out{};
+    out.color = {m.color.x, m.color.y, m.color.z, 1.0f};
+    out.params = {m.metallic, m.roughness, m.transparency, m.ior};
+    out.emission = {m.emission.x, m.emission.y, m.emission.z, 0.0f};
+    return out;
+}
+
 PackedGeometry packGeometry(const Scene& scene) {
     PackedGeometry out;
 
@@ -61,32 +71,79 @@ PackedGeometry packGeometry(const Scene& scene) {
         if (src.autoOrient)
             makeOutward(src.vertices, faces);
 
-        // Локальные оси объекта, отмасштабированные и повернутые (чтобы в ядре было всего 3 умножения на вершину)
+        // Локальные оси объекта, отмасштабированные и повернутые в мир:
+        // мировая точка = X * x + Y * y + Z * z + положение.
         const float pitch = src.rotationDeg.x;
         const float yaw = src.rotationDeg.y;
         const float roll = src.rotationDeg.z;
         const Vec3 axisX = rotateYawPitchRoll({src.scale.x, 0.0f, 0.0f}, pitch, yaw, roll);
         const Vec3 axisY = rotateYawPitchRoll({0.0f, src.scale.y, 0.0f}, pitch, yaw, roll);
         const Vec3 axisZ = rotateYawPitchRoll({0.0f, 0.0f, src.scale.z}, pitch, yaw, roll);
+        auto toWorld = [&](const Vec3& p) {
+            return add(add(add(mul(axisX, p.x), mul(axisY, p.y)), mul(axisZ, p.z)), src.position);
+        };
 
-        GpuObject obj{};
-        obj.axisX = {axisX.x, axisX.y, axisX.z, 0.0f};
-        obj.axisY = {axisY.x, axisY.y, axisY.z, 0.0f};
-        obj.axisZ = {axisZ.x, axisZ.y, axisZ.z, 0.0f};
-        obj.position = {src.position.x, src.position.y, src.position.z, 0.0f};
-        obj.color = {src.color.x, src.color.y, src.color.z, 1.0f};
-        obj.ranges.x = static_cast<int>(out.vertices.size());
-        obj.ranges.y = static_cast<int>(src.vertices.size());
-        obj.ranges.z = static_cast<int>(out.faces.size());
-        obj.ranges.w = static_cast<int>(faces.size());
+        const int objectIndex = static_cast<int>(out.materials.size());
+        out.materials.push_back(packMaterial(src.material));
 
-        const int objectIndex = static_cast<int>(out.objects.size());
-        for (const Vec3& v : src.vertices)
-            out.vertices.push_back({v.x, v.y, v.z, 0.0f});
-        for (const Tri& tri : faces)
-            out.faces.push_back({tri.a, tri.b, tri.c, objectIndex});
-        out.objects.push_back(obj);
+        // Объект-светильник: свет исходит из его положения (уже после привязки к террейну).
+        if (src.lightIntensity > 0.0f) {
+            GpuLight light{};
+            light.position = {src.position.x, src.position.y, src.position.z, 0.0f};
+            light.color = {src.lightColor.x * src.lightIntensity, src.lightColor.y * src.lightIntensity,
+                           src.lightColor.z * src.lightIntensity, 0.0f};
+            light.info.x = objectIndex;
+            out.lights.push_back(light);
+        }
+
+        for (const Tri& tri : faces) {
+            const Vec3 a = toWorld(src.vertices[tri.a]);
+            const Vec3 b = toWorld(src.vertices[tri.b]);
+            const Vec3 c = toWorld(src.vertices[tri.c]);
+
+            // Вырожденная грань (нулевая площадь) не имеет нормали и только мешала бы лучам.
+            const Vec3 n = cross(sub(b, a), sub(c, a));
+            if (dot(n, n) < 1e-12f)
+                continue;
+
+            GpuWorldTri world{};
+            world.v0 = {a.x, a.y, a.z, 0.0f};
+            world.v1 = {b.x, b.y, b.z, 0.0f};
+            world.v2 = {c.x, c.y, c.z, 0.0f};
+            world.info.x = objectIndex;
+            out.triangles.push_back(world);
+        }
     }
+
+    out.bvh = buildBvh(out.triangles);
+    return out;
+}
+
+GpuSceneParams packSceneParams(const Scene& scene, const PackedGeometry& geometry) {
+    GpuSceneParams out{};
+
+    Vec3 dir = scene.light.direction;
+    if (length(dir) < 1e-6f)
+        dir = {0.0f, 1.0f, 0.0f};   // нулевое направление -- свет сверху
+    dir = normalize(dir);
+    out.lightDir = {dir.x, dir.y, dir.z, scene.render.shadows ? 1.0f : 0.0f};
+
+    const float k = scene.light.intensity;
+    out.lightColor = {scene.light.color.x * k, scene.light.color.y * k, scene.light.color.z * k, 0.0f};
+    out.skyTop = {scene.render.skyTop.x, scene.render.skyTop.y, scene.render.skyTop.z, 0.0f};
+    out.skyBottom = {scene.render.skyBottom.x, scene.render.skyBottom.y, scene.render.skyBottom.z, 0.0f};
+    out.misc = {scene.render.ambient, scene.render.sunBrightness, 0.0f, 0.0f};
+
+    // Диск солнца на небе: по умолчанию там же, откуда идет свет.
+    Vec3 sky = scene.render.sunDirection ? *scene.render.sunDirection : dir;
+    sky = normalize(sky);
+    const float cosRadius = scene.render.sunSize > 0.0f ? std::cos(deg2rad(scene.render.sunSize)) : 2.0f;
+    out.sunDisk = {sky.x, sky.y, sky.z, cosRadius};
+
+    out.counts.x = std::min(std::max(scene.render.maxDepth, 0), 6);
+    out.counts.y = static_cast<int>(geometry.triangles.size());
+    out.counts.z = static_cast<int>(geometry.bvh.nodes.size());
+    out.counts.w = static_cast<int>(geometry.lights.size());
     return out;
 }
 
@@ -107,6 +164,7 @@ PackedTerrain packTerrain(const TerrainData& terrain) {
     out.params.tileLight = {terrain.tileLight.x, terrain.tileLight.y, terrain.tileLight.z, 1.0f};
     out.params.tileDark = {terrain.tileDark.x, terrain.tileDark.y, terrain.tileDark.z, 1.0f};
     out.params.gridColor = {terrain.gridColor.x, terrain.gridColor.y, terrain.gridColor.z, 1.0f};
+    out.params.material = {terrain.material.metallic, terrain.material.roughness, terrain.material.ior, 0.0f};
     out.heights = terrain.heights;
 
     return out;

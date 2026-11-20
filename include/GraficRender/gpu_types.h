@@ -3,7 +3,7 @@
  * @brief Структуры, раскладка которых байт в байт совпадает с типами в render_kernel.cl.
  *
  * Все выровнены по 16 байт, как векторы float4/int4 в OpenCL. Если меняется поле здесь --
- * нужно изменить и структуру в ядре (CameraGPU, ObjectGPU, TerrainGPU, TriGPU).
+ * нужно изменить и структуру в ядре (CameraGPU, MaterialGPU, WorldTriGPU, BvhNodeGPU, TerrainGPU, SceneParamsGPU, TriGPU).
  */
 #ifndef GRAFICRENDER_GPU_TYPES_H
 #define GRAFICRENDER_GPU_TYPES_H
@@ -28,24 +28,70 @@ struct alignas(16) GpuCamera {
     float pad0 = 0.0f, pad1 = 0.0f, pad2 = 0.0f;
 };
 
-/** @brief Объект сцены (ядро: ObjectGPU): преобразование в мир, цвет и диапазоны данных. */
-struct alignas(16) GpuObject {
-    GpuFloat4 axisX;      ///< Локальная X, умноженная на масштаб, уже повёрнутая в мир.
-    GpuFloat4 axisY;      ///< То же для Y.
-    GpuFloat4 axisZ;      ///< То же для Z.
-    GpuFloat4 position;   ///< Положение в мире.
-    GpuFloat4 color;      ///< rgb (sRGB) и 1.
-    GpuInt4 ranges;       ///< x: смещение вершин, y: число вершин, z: смещение граней, w: число граней.
+/**
+ * @brief Материал объекта (ядро: MaterialGPU).
+ *
+ * Хост кладет в color цвет как в файле сцены (sRGB), в emission -- линейную яркость.
+ * Перевод sRGB в линейное пространство делает ядро.
+ */
+struct alignas(16) GpuMaterial {
+    GpuFloat4 color;      ///< rgb -- базовый цвет (sRGB).
+    GpuFloat4 params;     ///< x: metallic, y: roughness, z: transparency, w: ior.
+    GpuFloat4 emission;   ///< rgb -- собственное свечение (линейное).
+};
+
+/** @brief Треугольник в мировых координатах (ядро: WorldTriGPU). Вершины уже перенесены в мир. */
+struct alignas(16) GpuWorldTri {
+    GpuFloat4 v0, v1, v2; ///< Вершины (w не используется).
+    GpuInt4 info;         ///< x -- номер объекта (по нему берется материал).
+};
+
+/**
+ * @brief Узел BVH -- дерева ограничивающих коробок (ядро: BvhNodeGPU).
+ *
+ * Узлы лежат в порядке обхода в глубину: левый потомок всегда идет сразу за родителем,
+ * поэтому хранить нужно только правого.
+ */
+struct alignas(16) GpuBvhNode {
+    GpuFloat4 boundsMin;  ///< Нижний угол коробки.
+    GpuFloat4 boundsMax;  ///< Верхний угол коробки.
+    /// x -- для внутреннего узла номер правого потомка, для листа -- начало диапазона в списке
+    /// треугольников; y -- число треугольников в листе (0 у внутреннего узла).
+    GpuInt4 link;
 };
 
 /** @brief Параметры террейна (ядро: TerrainGPU). Сами высоты лежат в отдельном буфере. */
 struct alignas(16) GpuTerrain {
     GpuFloat4 bounds;       ///< minX, minZ, размер клетки, размер плитки.
-    GpuInt4 cells;          ///< клеток по X, по Z, включён ли (1/0), резерв.
+    GpuInt4 cells;          ///< клеток по X, по Z, включен ли (1/0), резерв.
     GpuFloat4 heightRange;  ///< minH, maxH, толщина сетки, длина оси Y.
     GpuFloat4 tileLight;    ///< Цвет светлых плиток.
-    GpuFloat4 tileDark;     ///< Цвет тёмных плиток.
+    GpuFloat4 tileDark;     ///< Цвет темных плиток.
     GpuFloat4 gridColor;    ///< Цвет линий сетки.
+    GpuFloat4 material;     ///< x: metallic, y: roughness, z: ior.
+};
+
+/**
+ * @brief Точечный источник света (ядро: LightGPU) -- объект-светильник.
+ *
+ * Свет убывает обратно пропорционально квадрату расстояния. Владелец (номер объекта) нужен,
+ * чтобы собственная сфера светильника не отбрасывала тень на свой же свет.
+ */
+struct alignas(16) GpuLight {
+    GpuFloat4 position;   ///< xyz -- положение в мире.
+    GpuFloat4 color;      ///< rgb -- цвет, уже умноженный на силу света.
+    GpuInt4 info;         ///< x -- номер объекта-владельца (индекс материала).
+};
+
+/** @brief Свет, небо и настройки трассировки (ядро: SceneParamsGPU). */
+struct alignas(16) GpuSceneParams {
+    GpuFloat4 lightDir;     ///< xyz -- единичное направление НА свет; w -- 1, если тени включены.
+    GpuFloat4 lightColor;   ///< rgb -- цвет света, уже умноженный на яркость.
+    GpuFloat4 skyTop;       ///< Небо в зените (sRGB).
+    GpuFloat4 skyBottom;    ///< Небо у горизонта и ниже (sRGB).
+    GpuFloat4 misc;         ///< x -- яркость рассеянной подсветки.
+    GpuFloat4 sunDisk;      ///< xyz -- направление на диск солнца в небе, w -- косинус его углового радиуса (> 1 -- диска нет).
+    GpuInt4 counts;         ///< x -- глубина трассировки, y -- число мировых треугольников, z -- число узлов BVH, w -- число точечных источников.
 };
 
 /**
@@ -54,7 +100,7 @@ struct alignas(16) GpuTerrain {
  * Хост его не заполняет -- это выход ядра setup_triangles; структура нужна только чтобы знать размер буфера.
  */
 struct alignas(16) GpuTriangle {
-    GpuFloat4 v0, v1, v2, bounds, color;
+    GpuFloat4 v0, v1, v2, bounds;
 };
 
 #endif //GRAFICRENDER_GPU_TYPES_H

@@ -88,7 +88,9 @@ bool CLRenderer::init(int w, int h) {
         cameraStaging = packCamera(CameraData{}, width, height);
         cameraBuffer = cl::Buffer(dev.context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
                                   sizeof(cameraStaging), &cameraStaging);
-        uploadGeometry(PackedGeometry{});
+        const PackedGeometry emptyGeometry;
+        uploadGeometry(emptyGeometry);
+        uploadParams(packSceneParams(Scene{}, emptyGeometry));
         uploadTerrain(TerrainData{});
         bindKernelArgs();
     } catch (const cl::Error& e) {
@@ -158,7 +160,9 @@ bool CLRenderer::setScene(const Scene& scene) {
     if (!kernelReady)
         return false;
     try {
-        uploadGeometry(packGeometry(scene));
+        const PackedGeometry geometry = packGeometry(scene);
+        uploadGeometry(geometry);
+        uploadParams(packSceneParams(scene, geometry));
         uploadTerrain(scene.terrain);
         setCamera(scene.camera);
         bindKernelArgs();
@@ -172,15 +176,21 @@ bool CLRenderer::setScene(const Scene& scene) {
 }
 
 void CLRenderer::uploadGeometry(const PackedGeometry& geometry) {
-    objectCount = static_cast<int>(geometry.objects.size());
-    faceCount = static_cast<int>(geometry.faces.size());
-    triangleCount = 2 * faceCount;
+    objectCount = static_cast<int>(geometry.materials.size());
+    faceCount = static_cast<int>(geometry.triangles.size());
+    triangleCount = 2 * faceCount;   // каждый полигон после обрезки дает до двух экранных треугольников
 
-    objectBuffer = makeReadBuffer(dev.context, geometry.objects);
-    vertexBuffer = makeReadBuffer(dev.context, geometry.vertices);
-    faceBuffer = makeReadBuffer(dev.context, geometry.faces);
+    materialBuffer = makeReadBuffer(dev.context, geometry.materials);
+    worldTriBuffer = makeReadBuffer(dev.context, geometry.triangles);
+    bvhNodeBuffer = makeReadBuffer(dev.context, geometry.bvh.nodes);
+    bvhOrderBuffer = makeReadBuffer(dev.context, geometry.bvh.order);
+    lightBuffer = makeReadBuffer(dev.context, geometry.lights);
     triangleBuffer = cl::Buffer(dev.context, CL_MEM_READ_WRITE,
                                 static_cast<size_t>(std::max(triangleCount, 2)) * sizeof(GpuTriangle));
+}
+
+void CLRenderer::uploadParams(const GpuSceneParams& params) {
+    paramsBuffer = makeReadBuffer(dev.context, std::vector<GpuSceneParams>{params});
 }
 
 void CLRenderer::uploadTerrain(const TerrainData& terrain) {
@@ -251,14 +261,11 @@ bool CLRenderer::compileKernels() {
 void CLRenderer::bindKernelArgs() {
     // setup_triangles
     setupKernel.setArg(0, cameraBuffer);
-    setupKernel.setArg(1, objectBuffer);
-    setupKernel.setArg(2, objectCount);
-    setupKernel.setArg(3, vertexBuffer);
-    setupKernel.setArg(4, faceBuffer);
-    setupKernel.setArg(5, faceCount);
-    setupKernel.setArg(6, width);
-    setupKernel.setArg(7, height);
-    setupKernel.setArg(8, triangleBuffer);
+    setupKernel.setArg(1, worldTriBuffer);
+    setupKernel.setArg(2, faceCount);
+    setupKernel.setArg(3, width);
+    setupKernel.setArg(4, height);
+    setupKernel.setArg(5, triangleBuffer);
 
     // render_kernel
     if (dev.glSharing)
@@ -272,6 +279,12 @@ void CLRenderer::bindKernelArgs() {
     kernel.setArg(5, triangleCount);
     kernel.setArg(6, terrainBuffer);
     kernel.setArg(7, heightBuffer);
+    kernel.setArg(8, worldTriBuffer);
+    kernel.setArg(9, bvhNodeBuffer);
+    kernel.setArg(10, bvhOrderBuffer);
+    kernel.setArg(11, materialBuffer);
+    kernel.setArg(12, paramsBuffer);
+    kernel.setArg(13, lightBuffer);
 }
 
 void CLRenderer::render() {
@@ -286,13 +299,13 @@ void CLRenderer::render() {
             dev.queue.enqueueAcquireGLObjects(&shared);
         }
 
-        // Подготовка треугольников
+        // Проекция полигонов на экран: один поток на полигон
         if (faceCount > 0) {
             dev.queue.enqueueNDRangeKernel(setupKernel, cl::NullRange,
                                            cl::NDRange(static_cast<size_t>(faceCount)), cl::NullRange);
         }
 
-        // Отрисовка по плиткам
+        // Видимость по тайлам, затем освещение, тени и лучи: рабочая группа = один тайл экрана
         const size_t tile = static_cast<size_t>(tileSize);
         const size_t globalX = (static_cast<size_t>(width) + tile - 1) / tile * tile;
         const size_t globalY = (static_cast<size_t>(height) + tile - 1) / tile * tile;
@@ -332,9 +345,12 @@ void CLRenderer::cleanup() {
     sharedImage = cl::ImageGL();
     pixelBuffer = cl::Buffer();
     cameraBuffer = cl::Buffer();
-    objectBuffer = cl::Buffer();
-    vertexBuffer = cl::Buffer();
-    faceBuffer = cl::Buffer();
+    materialBuffer = cl::Buffer();
+    worldTriBuffer = cl::Buffer();
+    bvhNodeBuffer = cl::Buffer();
+    bvhOrderBuffer = cl::Buffer();
+    lightBuffer = cl::Buffer();
+    paramsBuffer = cl::Buffer();
     triangleBuffer = cl::Buffer();
     terrainBuffer = cl::Buffer();
     heightBuffer = cl::Buffer();

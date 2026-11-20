@@ -8,6 +8,7 @@
 #include <cctype>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 
@@ -136,6 +137,75 @@ void validateObject(const SceneObject& obj) {
 }
 
 /**
+ * @brief Применяет ключ материала (color, metallic, ...) к материалу.
+ *
+ * Общая для секций [material], [object] и [terrain]: везде материал описывается одними и теми же ключами.
+ *
+ * @param[in,out] m Материал.
+ * @param key       Ключ (в нижнем регистре).
+ * @param value     Текст значения.
+ * @param lineNo    Номер строки (для сообщений об ошибках).
+ * @return true, если ключ относится к материалу и применен; false -- ключ чужой.
+ */
+bool applyMaterialKey(Material& m, const std::string& key, const std::string& value, int lineNo) {
+    if (key == "color")
+        m.color = parseVec3(value, lineNo);
+    else if (key == "metallic")
+        m.metallic = parseFloat(value, lineNo);
+    else if (key == "roughness")
+        m.roughness = parseFloat(value, lineNo);
+    else if (key == "transparency")
+        m.transparency = parseFloat(value, lineNo);
+    else if (key == "ior")
+        m.ior = parseFloat(value, lineNo);
+    else if (key == "emission")
+        m.emission = parseVec3(value, lineNo);
+    else
+        return false;
+    return true;
+}
+
+/**
+ * @brief Проверяет диапазоны параметров материала.
+ * @param m     Материал.
+ * @param owner Чей это материал (для сообщения об ошибке), например "object 'cube'".
+ * @throws std::runtime_error, если параметр вне допустимых границ.
+ */
+void validateMaterial(const Material& m, const std::string& owner) {
+    auto unit = [&](float v, const char* name) {
+        if (v < 0.0f || v > 1.0f)
+            throw std::runtime_error(owner + ": " + name + " must be in 0..1");
+    };
+    unit(m.metallic, "metallic");
+    unit(m.roughness, "roughness");
+    unit(m.transparency, "transparency");
+    if (m.ior < 1.0f || m.ior > 5.0f)
+        throw std::runtime_error(owner + ": ior must be in 1..5");
+    if (m.emission.x < 0.0f || m.emission.y < 0.0f || m.emission.z < 0.0f)
+        throw std::runtime_error(owner + ": emission must be >= 0");
+}
+
+/**
+ * @brief Проверяет свет и настройки трассировки.
+ * @param scene Сцена.
+ * @throws std::runtime_error при недопустимом значении.
+ */
+void validateRender(const Scene& scene) {
+    if (scene.light.intensity < 0.0f)
+        throw std::runtime_error("light: intensity must be >= 0");
+    if (scene.render.ambient < 0.0f)
+        throw std::runtime_error("render: ambient must be >= 0");
+    if (scene.render.sunSize < 0.0f || scene.render.sunSize > 30.0f)
+        throw std::runtime_error("render: sun_size must be in 0..30");
+    if (scene.render.sunBrightness < 0.0f)
+        throw std::runtime_error("render: sun_brightness must be >= 0");
+    if (scene.render.sunDirection && length(*scene.render.sunDirection) < 1e-6f)
+        throw std::runtime_error("render: sun_direction must not be zero");
+    if (scene.render.maxDepth < 0 || scene.render.maxDepth > 6)
+        throw std::runtime_error("render: max_depth must be in 0..6");
+}
+
+/**
  * @brief Проверяет допустимость параметров (размер, разрешение, размер плитки) террейна.
  * @param t Параметры террейна.
  * @throws std::runtime_error при недопустимом значении.
@@ -162,9 +232,31 @@ void parseScene(const std::string& path, Scene& scene) {
     if (!file.is_open())
         throw std::runtime_error("Could not open scene file: " + path);
 
-    enum class Section {None, Camera, Terrain, Object};
+    enum class Section {None, Camera, Terrain, Object, Light, Render, Material};
     Section section = Section::None;
     SceneObject* currentObject = nullptr;
+
+    // Библиотека именованных материалов. Секция [material] собирается в pending и попадает
+    // в библиотеку, когда заканчивается (началась другая секция или файл).
+    std::map<std::string, Material> library;
+    Material pending;
+    std::string pendingName;
+    int pendingLine = 0;
+    auto commitMaterial = [&]() {
+        if (section != Section::Material)
+            return;
+        if (pendingName.empty())
+            fail(pendingLine, "[material] needs a 'name'");
+        validateMaterial(pending, "material '" + pendingName + "'");
+        library[pendingName] = pending;
+    };
+    // Ключ material = имя в [object] и [terrain] копирует материал из библиотеки.
+    auto lookupMaterial = [&](const std::string& name, int lineNo) -> const Material& {
+        auto it = library.find(name);
+        if (it == library.end())
+            fail(lineNo, "unknown material '" + name + "' (define [material] before using it)");
+        return it->second;
+    };
 
     std::string rawLine;
     int lineNo = 0;
@@ -182,6 +274,7 @@ void parseScene(const std::string& path, Scene& scene) {
         if (line.front() == '[' && line.back() == ']') {
             std::string name = trim(line.substr(1, line.size() - 2));
             std::transform(name.begin(), name.end(), name.begin(), ::tolower);
+            commitMaterial();   // закончилась предыдущая секция
             if (name == "camera") {
                 section = Section::Camera;
                 currentObject = nullptr;
@@ -194,6 +287,18 @@ void parseScene(const std::string& path, Scene& scene) {
                 section = Section::Object;
                 scene.objects.emplace_back();
                 currentObject = &scene.objects.back();
+            } else if (name == "light") {
+                section = Section::Light;
+                currentObject = nullptr;
+            } else if (name == "render") {
+                section = Section::Render;
+                currentObject = nullptr;
+            } else if (name == "material") {
+                section = Section::Material;
+                currentObject = nullptr;
+                pending = Material{};
+                pendingName.clear();
+                pendingLine = lineNo;
             } else {
                 fail(lineNo, "unknown section [" + name + "]");
             }
@@ -275,7 +380,10 @@ void parseScene(const std::string& path, Scene& scene) {
                 t.tileDark = parseVec3(value, lineNo);
             else if (key == "grid_color")
                 t.gridColor = parseVec3(value, lineNo);
-            else std::cerr << "Scene warning, line " << lineNo << ": unknown terrain key '" << key << "'" << std::endl;
+            else if (key == "material")
+                t.material = lookupMaterial(value, lineNo);
+            else if (!applyMaterialKey(t.material, key, value, lineNo))
+                std::cerr << "Scene warning, line " << lineNo << ": unknown terrain key '" << key << "'" << std::endl;
         } else if (section == Section::Object && currentObject) {
             if (key == "name")
                 currentObject->name = value;
@@ -285,22 +393,85 @@ void parseScene(const std::string& path, Scene& scene) {
                 currentObject->rotationDeg = parseVec3(value, lineNo);
             else if (key == "scale")
                 currentObject->scale = parseVec3(value, lineNo);
-            else if (key == "color")
-                currentObject->color = parseVec3(value, lineNo);
+            else if (key == "material")
+                currentObject->material = lookupMaterial(value, lineNo);
+            else if (key == "light_intensity")
+                currentObject->lightIntensity = parseFloat(value, lineNo);
+            else if (key == "light_color")
+                currentObject->lightColor = parseVec3(value, lineNo);
             else if (key == "on_terrain")
                 currentObject->onTerrain = (value == "1" || value == "true");
             else if (key == "auto_orient")
                 currentObject->autoOrient = (value == "1" || value == "true");
-            else std::cerr << "Scene warning, line " << lineNo << ": unknown object key '" << key << "'" << std::endl;
+            else if (!applyMaterialKey(currentObject->material, key, value, lineNo))
+                std::cerr << "Scene warning, line " << lineNo << ": unknown object key '" << key << "'" << std::endl;
+        } else if (section == Section::Light) {
+            if (key == "direction")
+                scene.light.direction = parseVec3(value, lineNo);
+            else if (key == "color")
+                scene.light.color = parseVec3(value, lineNo);
+            else if (key == "intensity")
+                scene.light.intensity = parseFloat(value, lineNo);
+            else
+                std::cerr << "Scene warning, line " << lineNo << ": unknown light key '" << key << "'" << std::endl;
+        } else if (section == Section::Render) {
+            if (key == "max_depth")
+                scene.render.maxDepth = parseInt(value, lineNo);
+            else if (key == "shadows")
+                scene.render.shadows = (value == "1" || value == "true");
+            else if (key == "ambient")
+                scene.render.ambient = parseFloat(value, lineNo);
+            else if (key == "sky_top")
+                scene.render.skyTop = parseVec3(value, lineNo);
+            else if (key == "sky_bottom")
+                scene.render.skyBottom = parseVec3(value, lineNo);
+            else if (key == "sun_direction")
+                scene.render.sunDirection = parseVec3(value, lineNo);
+            else if (key == "sun_size")
+                scene.render.sunSize = parseFloat(value, lineNo);
+            else if (key == "sun_brightness")
+                scene.render.sunBrightness = parseFloat(value, lineNo);
+            else
+                std::cerr << "Scene warning, line " << lineNo << ": unknown render key '" << key << "'" << std::endl;
+        } else if (section == Section::Material) {
+            if (key == "name")
+                pendingName = value;
+            else if (!applyMaterialKey(pending, key, value, lineNo))
+                std::cerr << "Scene warning, line " << lineNo << ": unknown material key '" << key << "'" << std::endl;
         } else {
             fail(lineNo, "key '" + key + "' outside of any section");
         }
     }
 
-    for (const SceneObject& obj : scene.objects)
+    commitMaterial();   // последняя секция файла
+    for (const SceneObject& obj : scene.objects) {
         validateObject(obj);
-    if (scene.terrain.enabled)
+        validateMaterial(obj.material, "object '" + obj.name + "'");
+    }
+    if (scene.terrain.enabled) {
         validateTerrain(scene.terrain);
+        validateMaterial(scene.terrain.material, "terrain");
+    }
+    validateRender(scene);
+
+    // Объекты-светильники: проверка и свечение по умолчанию.
+    int lightCount = 0;
+    for (SceneObject& obj : scene.objects) {
+        if (obj.lightIntensity < 0.0f)
+            throw std::runtime_error("object '" + obj.name + "': light_intensity must be >= 0");
+        if (obj.lightColor.x < 0.0f || obj.lightColor.y < 0.0f || obj.lightColor.z < 0.0f)
+            throw std::runtime_error("object '" + obj.name + "': light_color must be >= 0");
+        if (obj.lightIntensity <= 0.0f)
+            continue;
+        ++lightCount;
+        // Светильник должен светиться сам: если материал не задал свечения, берем цвет света.
+        const Vec3& e = obj.material.emission;
+        if (e.x == 0.0f && e.y == 0.0f && e.z == 0.0f)
+            obj.material.emission = {obj.lightColor.x * 1.5f, obj.lightColor.y * 1.5f, obj.lightColor.z * 1.5f};
+    }
+    if (lightCount > kMaxPointLights)
+        throw std::runtime_error("too many light objects (" + std::to_string(lightCount) +
+                                 "), maximum is " + std::to_string(kMaxPointLights));
 
     // Террейн генерируется в конце
     buildTerrain(scene.terrain);
