@@ -195,6 +195,10 @@ void validateRender(const Scene& scene) {
         throw std::runtime_error("light: intensity must be >= 0");
     if (scene.render.ambient < 0.0f)
         throw std::runtime_error("render: ambient must be >= 0");
+    if (scene.render.glare < 0.0f)
+        throw std::runtime_error("render: glare must be >= 0");
+    if (scene.render.glareRoughness < 0.0f || scene.render.glareRoughness > 1.0f)
+        throw std::runtime_error("render: glare_roughness must be in 0..1");
     if (scene.render.sunSize < 0.0f || scene.render.sunSize > 30.0f)
         throw std::runtime_error("render: sun_size must be in 0..30");
     if (scene.render.sunBrightness < 0.0f)
@@ -425,6 +429,10 @@ void parseScene(const std::string& path, Scene& scene) {
                 scene.render.skyTop = parseVec3(value, lineNo);
             else if (key == "sky_bottom")
                 scene.render.skyBottom = parseVec3(value, lineNo);
+            else if (key == "glare")
+                scene.render.glare = parseFloat(value, lineNo);
+            else if (key == "glare_roughness")
+                scene.render.glareRoughness = parseFloat(value, lineNo);
             else if (key == "sun_direction")
                 scene.render.sunDirection = parseVec3(value, lineNo);
             else if (key == "sun_size")
@@ -454,7 +462,7 @@ void parseScene(const std::string& path, Scene& scene) {
     }
     validateRender(scene);
 
-    // Объекты-светильники: проверка и свечение по умолчанию.
+    // Объекты-светильники: проверка и свечение по умолчанию
     int lightCount = 0;
     for (SceneObject& obj : scene.objects) {
         if (obj.lightIntensity < 0.0f)
@@ -464,10 +472,18 @@ void parseScene(const std::string& path, Scene& scene) {
         if (obj.lightIntensity <= 0.0f)
             continue;
         ++lightCount;
-        // Светильник должен светиться сам: если материал не задал свечения, берем цвет света.
+        // Если не задано свечение материала, берем физически согласованное:
+        // у источника силы I и площади сечения pi*R^2 яркость поверхности равна I / (pi * R^2)
         const Vec3& e = obj.material.emission;
-        if (e.x == 0.0f && e.y == 0.0f && e.z == 0.0f)
-            obj.material.emission = {obj.lightColor.x * 1.5f, obj.lightColor.y * 1.5f, obj.lightColor.z * 1.5f};
+        if (e.x == 0.0f && e.y == 0.0f && e.z == 0.0f) {
+            float localRadius = 0.0f;
+            for (const Vec3& v : obj.vertices)
+                localRadius = std::max(localRadius, length(v));
+            const float maxScale = std::max(obj.scale.x, std::max(obj.scale.y, obj.scale.z));
+            const float radius = std::max(localRadius * maxScale, 0.01f);
+            const float radiance = obj.lightIntensity / (3.14159265f * radius * radius);
+            obj.material.emission = {obj.lightColor.x * radiance, obj.lightColor.y * radiance, obj.lightColor.z * radiance};
+        }
     }
     if (lightCount > kMaxPointLights)
         throw std::runtime_error("too many light objects (" + std::to_string(lightCount) +

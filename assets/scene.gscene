@@ -7,7 +7,7 @@ fov = 55
 [light]
 direction = 0.80 0.40 -0.10
 color = 1.0 0.96 0.88
-intensity = 1.1
+intensity = 1
 
 
 [render]
@@ -18,6 +18,8 @@ sky_top = 0.30 0.50 0.85
 sky_bottom = 0.78 0.84 0.92
 sun_size = 2.5
 sun_brightness = 6
+glare = 1.0
+glare_roughness = 0.0
 
 
 [material]
@@ -185,11 +187,11 @@ faces = 6
 name = lamp_warm
 position = 3.5 1.0 4.0
 on_terrain = 1
-scale = 0.15 0.15 0.15
+scale = 0.01 0.01 0.01
 auto_orient = 1
 roughness = 0.5
 color = 0.10 0.10 0.10
-light_intensity = 30
+light_intensity = 1
 light_color = 1.0 0.55 0.20
 
 vertices = 42
@@ -322,11 +324,11 @@ faces = 80
 name = lamp_cool
 position = -5.0 1.0 7.5
 on_terrain = 1
-scale = 0.35 0.35 0.35
+scale = 0.01 0.01 0.01
 auto_orient = 1
 roughness = 0.5
 color = 0.10 0.10 0.10
-light_intensity = 30
+light_intensity = 0.5
 light_color = 0.30 0.60 1.00
 
 vertices = 42

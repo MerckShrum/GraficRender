@@ -94,7 +94,7 @@ typedef struct {
     float4 lightColor;   // rgb -- цвет света, умноженный на яркость
     float4 skyTop;       // sRGB
     float4 skyBottom;    // sRGB
-    float4 misc;         // x -- рассеянная подсветка, y -- яркость диска солнца
+    float4 misc;         // x -- рассеянная подсветка, y -- яркость диска солнца, z -- множитель ослепления, w -- alpha^2 его профиля GGX
     float4 sunDisk;      // xyz -- направление на диск солнца в небе, w -- косинус его углового радиуса
     int4   counts;       // x -- глубина трассировки, y -- число треугольников, z -- число узлов BVH, w -- число точечных источников
 } SceneParamsGPU;
@@ -585,6 +585,7 @@ typedef struct {
     float3 w;       // вес: какая доля света этого луча попадет в пиксель (произведение коэффициентов пути)
     float spread;   // мировой размер пикселя в начале луча (нужен для сглаживания линий сетки)
     int depth;      // сколько раз луч уже отражался/преломлялся
+    int lens;       // 1 -- луч идет от камеры прямо или сквозь прозрачное тело, и на него действует ослепление
 } Ray;
 
 // ---------------------------------------------------------------------------
@@ -984,6 +985,23 @@ int refractRay(float3 d, float3 n, float eta, __private float3* result) {
 }
 
 /**
+ * @brief Распределение микрограней GGX (D): какая доля микрограней смотрит в половинный вектор.
+ *
+ * Общая формула для блика на поверхности (lightResponse) и для блума при прямом взгляде (lightGlare).
+ * Вместо косинуса используется пара nh2 = cos^2 и sin2 = sin^2 угла между нормалью и половинным вектором:
+ * при малых углах разность 1 - cos^2 в float теряет точность, а sin2 передается напрямую.
+ *
+ * @param a2   alpha^2 (alpha = roughness^2, не меньше 0.01).
+ * @param nh2  Квадрат косинуса угла.
+ * @param sin2 Квадрат синуса угла (равен 1 - nh2).
+ * @return D.
+ */
+float ggxD(float a2, float nh2, float sin2) {
+    float denom = a2 * nh2 + sin2;      // то же, что nh2 * (a2 - 1) + 1
+    return a2 / (PI_F * denom * denom);
+}
+
+/**
  * @brief Реакция поверхности на ОДИН источник света: рассеянная часть Ламберта и блик.
  *
  * Рассеянная (диффузная) часть -- модель Ламберта: albedo * cos(угла к свету). Блик --
@@ -1012,8 +1030,7 @@ float3 lightResponse(
     float nv = max(dot(n, v), 1e-3f);
     float a = max(s.roughness * s.roughness, 0.01f);   // альфа GGX
     float a2 = a * a;
-    float denom = nh * nh * (a2 - 1.0f) + 1.0f;
-    float d = a2 / (PI_F * denom * denom);             // D: сколько микрограней смотрят в половинный вектор
+    float d = ggxD(a2, nh * nh, 1.0f - nh * nh);       // D: сколько микрограней смотрят в половинный вектор
     float k = 0.5f * a;
     float g = (nl / (nl * (1.0f - k) + k)) * (nv / (nv * (1.0f - k) + k));   // G: взаимное затенение микрограней
     float3 f = f0 + ((float3)(1.0f) - f0) * pow5(1.0f - max(dot(h, v), 0.0f));
@@ -1118,6 +1135,71 @@ Surface makeSurface(
     return s;
 }
 
+/**
+ * @brief Профиль блума (GGX, как у зеркала, но для камеры).
+ *
+ * Камера смотрит на свет под углом phi.
+ * Используется половинный угол phi / 2, то есть источник виден так, будто между ним и глазом стоит
+ * зеркальная поверхность с шероховатостью glare_roughness.
+ *
+ * @param cosPhi  Косинус угла между лучом и направлением на источник (> 0).
+ * @param sin2Phi Квадрат синуса этого угла (передается отдельно ради точности при малых углах).
+ * @param a2      alpha^2 (из настройки glare_roughness).
+ * @return Значение D половинного угла, то есть форма блика.
+ */
+float glareLobe(float cosPhi, float sin2Phi, float a2) {
+    float sin2Half = sin2Phi / (2.0f * (1.0f + cosPhi));   // sin^2(phi/2) = (1 - cos phi) / 2
+    return ggxD(a2, 1.0f - sin2Half, sin2Half);
+}
+
+/**
+ * @brief Блум вокруг источников света, на которые смотрит камера.
+ *
+ * Считается ТЕМ ЖЕ способом, что блик источника на зеркальной поверхности (lightResponse).
+ * Настройки сцены: glare (множитель, 0 -- выключить) и glare_roughness (ширина пика).
+ *
+ * @param sv  Данные сцены.
+ * @param o   Начало луча.
+ * @param d   Направление луча (единичное).
+ * @param hit Что луч встретил первым (kind == 0 -- ничего, небо).
+ * @return Добавка к яркости луча (линейная, может быть много больше 1).
+ */
+float3 lightGlare(__private const SceneView* sv, float3 o, float3 d, HitInfo hit) {
+    const float strength = sv->params.misc.z;
+    if (strength <= 0.0f) return (float3)(0.0f);
+    const float a2 = sv->params.misc.w;
+    float3 sum = (float3)(0.0f);
+
+    // Солнце: бесконечно далекий источник, закрыт любой поверхностью.
+    if (hit.kind == 0 && sv->params.sunDisk.w <= 1.0f) {
+        float3 toSun = sv->params.sunDisk.xyz;
+        float cosPhi = dot(d, toSun);
+        if (cosPhi > 0.0f) {
+            float3 c = cross(d, toSun);
+            sum += sv->params.lightColor.xyz * (strength * 0.25f * PI_F * glareLobe(cosPhi, dot(c, c), a2));
+        }
+    }
+
+    // Светильники: точечные источники сцены.
+    for (int i = 0; i < sv->params.counts.w; ++i) {
+        LightGPU light = sv->lights[i];
+        float3 toLight = light.position.xyz - o;
+        float dist2 = max(dot(toLight, toLight), 0.1f);
+        float along = dot(toLight, d);                           // расстояние вдоль луча до ближайшей к свету точки
+        if (along < 0.3f) continue;                              // светильник позади или вплотную к камере
+
+        bool ownHit = (hit.kind == 1 && hit.object == light.info.x);
+        if (hit.kind != 0 && hit.t < along && !ownHit) continue;   // что-то загораживает светильник
+
+        float cosPhi = along * rsqrt(dist2);
+        float3 offset = toLight - d * along;
+        float sin2Phi = dot(offset, offset) / dist2;
+        float3 radiance = light.color.xyz / dist2;               // как в shadeLocal
+        sum += radiance * (strength * 0.25f * PI_F * glareLobe(cosPhi, sin2Phi, a2));
+    }
+    return sum;
+}
+
 // ---------------------------------------------------------------------------
 // Трассировка по Уиттеду
 // ---------------------------------------------------------------------------
@@ -1157,6 +1239,7 @@ float3 traceRadiance(__private const SceneView* sv, HitInfo first, float3 dir, f
     cur.w = (float3)(1.0f);
     cur.spread = 0.0f;
     cur.depth = 0;
+    cur.lens = 1;
     HitInfo hit = first;
     bool haveHit = true;
 
@@ -1164,6 +1247,10 @@ float3 traceRadiance(__private const SceneView* sv, HitInfo first, float3 dir, f
 
     for (int iteration = 0; iteration < 128; ++iteration) {
         if (!haveHit) hit = traceScene(sv, cur.o, cur.d, 1e-4f);
+
+        // Блум
+        if (cur.lens != 0)
+            radiance += cur.w * lightGlare(sv, cur.o, cur.d, hit);
 
         if (hit.kind == 0) {
             radiance += cur.w * skyColor(sv, cur.d);
@@ -1229,6 +1316,7 @@ float3 traceRadiance(__private const SceneView* sv, HitInfo first, float3 dir, f
                     r.w = reflectW;
                     r.spread = footprint;
                     r.depth = cur.depth + 1;
+                    r.lens = 0;                      // в отражении блик уже посчитан на зеркале (shadeLocal)
                     stack[sp++] = r;
                 }
                 if (wantRefract) {
@@ -1238,6 +1326,7 @@ float3 traceRadiance(__private const SceneView* sv, HitInfo first, float3 dir, f
                     r.w = refractW;
                     r.spread = footprint;
                     r.depth = cur.depth + 1;
+                    r.lens = cur.lens;               // сквозь стекло камера по-прежнему "ослеплена"
                     stack[sp++] = r;
                 }
             } else if (!deeper) {

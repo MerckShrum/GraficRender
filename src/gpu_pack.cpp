@@ -132,7 +132,10 @@ GpuSceneParams packSceneParams(const Scene& scene, const PackedGeometry& geometr
     out.lightColor = {scene.light.color.x * k, scene.light.color.y * k, scene.light.color.z * k, 0.0f};
     out.skyTop = {scene.render.skyTop.x, scene.render.skyTop.y, scene.render.skyTop.z, 0.0f};
     out.skyBottom = {scene.render.skyBottom.x, scene.render.skyBottom.y, scene.render.skyBottom.z, 0.0f};
-    out.misc = {scene.render.ambient, scene.render.sunBrightness, 0.0f, 0.0f};
+    // Параметр GGX для блума: как у материала (alpha = roughness^2, не меньше 0.01), в ядро идет alpha^2
+    const float glareAlpha = std::max(scene.render.glareRoughness * scene.render.glareRoughness, 0.01f);
+    const float glareAlpha2 = glareAlpha * glareAlpha;
+    out.misc = {scene.render.ambient, scene.render.sunBrightness, scene.render.glare, glareAlpha2};
 
     // Диск солнца на небе: по умолчанию там же, откуда идет свет.
     Vec3 sky = scene.render.sunDirection ? *scene.render.sunDirection : dir;
