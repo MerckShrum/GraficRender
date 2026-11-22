@@ -7,7 +7,7 @@ fov = 55
 [light]
 direction = 0.80 0.40 -0.10
 color = 1.0 0.96 0.88
-intensity = 1
+intensity = 0.1
 radius = 2.0
 
 
@@ -15,7 +15,7 @@ radius = 2.0
 max_depth = 3
 shadows = 1
 shadow_samples = 16
-ambient = 0.10
+ambient = 0
 sky_top = 0.30 0.50 0.85
 sky_bottom = 0.78 0.84 0.92
 sun_size = 2.5
@@ -330,8 +330,9 @@ scale = 0.01 0.01 0.01
 auto_orient = 1
 roughness = 0.5
 color = 0.10 0.10 0.10
-light_intensity = 5
+light_intensity = 20
 light_color = 0.30 0.60 1.00
+light_radius = 0.5
 
 vertices = 42
 -0.5257 0.8507 0.0000

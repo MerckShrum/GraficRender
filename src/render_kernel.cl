@@ -874,66 +874,32 @@ HitInfo traceScene(__private const SceneView* sv, float3 o, float3 d, float tMin
  * @param bias Смещение начала луча вдоль нормали; без него поверхность затеняла бы сама себя.
  * @return RGB-множитель света: (1,1,1) -- без тени, (0,0,0) -- полная тень.
  */
-float3 shadowRay(__private const SceneView* sv, float3 p, float3 n, float bias, float3 toLight) {
-    float3 origin = p + n * bias;
-    float3 visibility = (float3)(1.0f);
-
-    for (int step = 0; step < SHADOW_STEPS; ++step) {
-        HitInfo hit = traceScene(sv, origin, toLight, 1e-4f);
-        if (hit.kind == 0) return visibility;          // дошли до солнца
-        if (hit.kind == 2) return (float3)(0.0f);       // земля непрозрачна
-
-        MaterialGPU m = sv->materials[hit.object];
-        float pass = (1.0f - m.params.x) * m.params.z;  // металл свет не пропускает
-        if (pass < 0.01f) return (float3)(0.0f);
-        visibility *= pass * srgbToLinear(m.color.xyz);
-        // Продолжаем луч за пересеченной поверхностью.
-        origin = hit.p + toLight * bias;
-    }
-    return (float3)(0.0f);
-}
-
-/**
- * @brief Какая доля света ТОЧЕЧНОГО источника доходит до точки.
- *
- * Как shadowVisibility, но луч идет к конкретной точке и заканчивается на ней: поверхность
- * за светильником тень не отбрасывает. Собственная сфера светильника (owner) пропускается
- * без ослабления -- иначе светильник затенял бы сам себя. Остальные прозрачные поверхности
- * пропускают свет с оттенком, непрозрачные и земля дают тень.
- *
- * @param sv       Данные сцены.
- * @param p        Освещаемая точка.
- * @param n        Нормаль.
- * @param bias     Смещение начала луча вдоль нормали.
- * @param lightPos Положение светильника.
- * @param owner    Номер объекта-светильника.
- * @return RGB-множитель света: (1,1,1) -- без тени, (0,0,0) -- полная тень.
- */
-float3 pointShadowRay(
-    __private const SceneView* sv, float3 p, float3 n, float bias, float3 lightPos, int owner
+float3 shadowRay(
+    __private const SceneView* sv, float3 p, float3 n, float bias,
+    float3 dir, float maxDist, int owner
 ) {
     float3 origin = p + n * bias;
     float3 visibility = (float3)(1.0f);
+    float remaining = maxDist;
 
     for (int step = 0; step < SHADOW_STEPS; ++step) {
-        float3 toLight = lightPos - origin;
-        float dist = length(toLight);
-        float3 dir = toLight / max(dist, 1e-6f);
-
         HitInfo hit = traceScene(sv, origin, dir, 1e-4f);
-        if (hit.kind == 0 || hit.t >= dist) return visibility;   // дошли до светильника
-        if (hit.kind == 2) return (float3)(0.0f);                // земля непрозрачна
+        if (hit.kind == 0 || hit.t >= remaining) return visibility;   // дошли до источника
+        if (hit.kind == 2) return (float3)(0.0f);                      // земля непрозрачна
 
-        if (hit.object != owner) {
+        if (hit.object != owner) {                                     // собственную сферу светильника пропускаем
             MaterialGPU m = sv->materials[hit.object];
-            float pass = (1.0f - m.params.x) * m.params.z;       // металл свет не пропускает
+            float pass = (1.0f - m.params.x) * m.params.z;             // металл свет не пропускает
             if (pass < 0.01f) return (float3)(0.0f);
             visibility *= pass * srgbToLinear(m.color.xyz);
         }
-        origin = hit.p + dir * bias;                             // идем дальше за пересеченной поверхностью
+        // Продолжаем луч за пересеченной поверхностью.
+        origin = hit.p + dir * bias;
+        remaining -= hit.t + bias;
     }
     return (float3)(0.0f);
 }
+
 
 // ---------------------------------------------------------------------------
 // Мягкие тени: много теневых лучей к разным точкам источника, результат усредняется
@@ -1002,99 +968,94 @@ int sampleStride(int n) {
 #define SHADOW_PROBE 4
 
 /**
- * @brief Доля света солнца, доходящая до точки, с мягкими краями тени.
- *
- * Солнце -- не точка, а диск с угловым радиусом. Из точки пускается N теневых лучей (shadow_samples)
- * к разным точкам этого диска, результаты усредняются. Диск виден целиком -- свет полный, не виден
- * совсем -- тень, виден частично -- полутень: её яркость плавно меняется от 0 до 1, поэтому граница
- * тени сглаживается. Усредняется RGB-множитель, а не "да/нет", поэтому цветные тени от стекла
- * тоже смягчаются.
- *
- * Ранний выход: если первые SHADOW_PROBE лучей дали одинаковый результат (точка далеко от границы
- * тени), остальные пропускаются -- полутень есть только у границы, так что почти весь кадр
- * обходится несколькими лучами вместо N.
- *
- * @param sv   Данные сцены.
- * @param p    Освещаемая точка.
- * @param n    Нормаль (в сторону наблюдателя и света).
- * @param bias Смещение начала луча вдоль нормали.
+ * @brief Доля света любого источника, доходящая до точки, с мягкими краями тени.
+
+ * @param sv          Данные сцены.
+ * @param p           Освещаемая точка.
+ * @param n           Нормаль.
+ * @param bias        Смещение начала луча вдоль нормали.
+ * @param directional 1 -- солнце (lightVec = направление НА солнце), 0 -- светильник (lightVec = его положение).
+ * @param lightVec    Направление на солнце или положение светильника.
+ * @param radius      Солнце: tan углового радиуса. Светильник: радиус светящейся области (в мире).
+ * @param owner       Номер объекта-светильника (его сфера свет не загораживает); у солнца -1.
  * @return RGB-множитель света: (1,1,1) -- без тени, (0,0,0) -- полная тень.
  */
-float3 shadowVisibility(__private const SceneView* sv, float3 p, float3 n, float bias) {
-    if (sv->params.lightDir.w < 0.5f) return (float3)(1.0f);   // тени выключены в сцене
-
-    float3 center = sv->params.lightDir.xyz;
-    int count = sv->params.shadow.x;
-    float tanRadius = sv->params.sunSoft.x;
-    if (count <= 1 || tanRadius <= 0.0f)
-        return shadowRay(sv, p, n, bias, center);               // один луч -- жесткая тень
-
-    float3 u, v;
-    orthoBasis(center, &u, &v);
-    float rotation = 6.2831853f * (float)(sv->seed & 0xFFFFu) / 65536.0f;
-    int stride = sampleStride(count);
-
-    float3 sum = (float3)(0.0f);
-    float3 first = (float3)(0.0f);
-    bool uniform = true;
-    int probe = min(SHADOW_PROBE, count);
-    for (int j = 0; j < count; ++j) {
-        float2 s = diskSample((j * stride) % count, count, rotation);
-        float3 dir = normalize(center + (u * s.x + v * s.y) * tanRadius);
-        float3 vis = shadowRay(sv, p, n, bias, dir);
-        sum += vis;
-        if (j == 0) first = vis;
-        else if (j < probe) uniform = uniform && (fast_length(vis - first) < 1e-3f);
-        if (j == probe - 1 && uniform) return first;            // край тени далеко -- хватит нескольких лучей
-    }
-    return sum / (float)count;
-}
-
-/**
- * @brief Доля света ТОЧЕЧНОГО источника, доходящая до точки, с мягкими краями тени.
- *
- * Светильник -- шар радиуса light.position.w.
- * Теневые лучи идут к точкам диска этого радиуса, перпендикулярного направлению на светильник , и усредняются.
- * Чем ближе предмет к освещаемой точке по сравнению со светильником, тем уже полутень.
- * Ранний выход -- как у shadowVisibility.
- *
- * @param sv       Данные сцены.
- * @param p        Освещаемая точка.
- * @param n        Нормаль.
- * @param bias     Смещение начала луча вдоль нормали.
- * @param lightPos Центр светильника.
- * @param radius   Радиус светящейся области.
- * @param owner    Номер объекта-светильника.
- * @return RGB-множитель света: (1,1,1) -- без тени, (0,0,0) -- полная тень.
- */
-float3 pointShadowVisibility(
-    __private const SceneView* sv, float3 p, float3 n, float bias, float3 lightPos, float radius, int owner
+float3 lightShadow(
+    __private const SceneView* sv, float3 p, float3 n, float bias,
+    int directional, float3 lightVec, float radius, int owner
 ) {
     if (sv->params.lightDir.w < 0.5f) return (float3)(1.0f);   // тени выключены в сцене
 
+    float3 origin = p + n * bias;
+    float3 axis = lightVec;                                    // направление на центр диска
+    float maxDist = 1e30f;
+    if (!directional) {
+        float3 toLight = lightVec - origin;
+        maxDist = length(toLight);
+        axis = toLight / max(maxDist, 1e-6f);
+    }
+
     int count = sv->params.shadow.x;
     if (count <= 1 || radius <= 0.0f)
-        return pointShadowRay(sv, p, n, bias, lightPos, owner);
+        return shadowRay(sv, p, n, bias, axis, maxDist, owner);   // один луч -- жесткая тень
 
-    float3 toLight = lightPos - p;
-    float3 w = toLight * rsqrt(max(dot(toLight, toLight), 1e-8f));
     float3 u, v;
-    orthoBasis(w, &u, &v);
-    float rotation = 6.2831853f * (float)((sv->seed >> 8) & 0xFFFFu) / 65536.0f;
+    orthoBasis(axis, &u, &v);
+    float rotation = 6.2831853f * (float)((sv->seed >> (directional ? 0 : 8)) & 0xFFFFu) / 65536.0f;
     int stride = sampleStride(count);
+    int probe = min(SHADOW_PROBE, count);
 
     float3 sum = (float3)(0.0f);
     float3 first = (float3)(0.0f);
     bool uniform = true;
-    int probe = min(SHADOW_PROBE, count);
     for (int j = 0; j < count; ++j) {
         float2 s = diskSample((j * stride) % count, count, rotation);
-        float3 target = lightPos + (u * s.x + v * s.y) * radius;
-        float3 vis = pointShadowRay(sv, p, n, bias, target, owner);
+        float3 dir;
+        float dist;
+        if (directional) {
+            dir = normalize(axis + (u * s.x + v * s.y) * radius);
+            dist = maxDist;
+        } else {
+            float3 target = lightVec + (u * s.x + v * s.y) * radius;
+            float3 toTarget = target - origin;
+            dist = length(toTarget);
+            dir = toTarget / max(dist, 1e-6f);
+        }
+        float3 vis = shadowRay(sv, p, n, bias, dir, dist, owner);
         sum += vis;
         if (j == 0) first = vis;
         else if (j < probe) uniform = uniform && (fast_length(vis - first) < 1e-3f);
         if (j == probe - 1 && uniform) return first;
+    }
+    return sum / (float)count;
+}
+
+/** @brief Максимум лучей на оценку видимости неба (небо мягкое, ему хватает немногих лучей). */
+#define SKY_RAYS_MAX 8
+
+/**
+ * @brief Какая доля неба видна из точки (RGB, с учетом стекла): затенение окружения.
+ *
+ *
+ * @param sv   Данные сцены.
+ * @param p    Освещаемая точка.
+ * @param n    Нормаль.
+ * @param bias Смещение начала луча вдоль нормали.
+ * @return RGB-множитель: (1,1,1) -- небо видно целиком, (0,0,0) -- закрыто.
+ */
+float3 skyVisibility(__private const SceneView* sv, float3 p, float3 n, float bias) {
+    int count = min(sv->params.shadow.x, SKY_RAYS_MAX);
+    if (sv->params.lightDir.w < 0.5f || count <= 1) return (float3)(1.0f);
+
+    float3 u, v;
+    orthoBasis(n, &u, &v);
+    float rotation = 6.2831853f * (float)((sv->seed >> 16) & 0xFFFFu) / 65536.0f;
+    int stride = sampleStride(count);
+    float3 sum = (float3)(0.0f);
+    for (int j = 0; j < count; ++j) {
+        float2 s = diskSample((j * stride) % count, count, rotation);
+        float3 dir = normalize(u * s.x + v * s.y + n * sqrt(max(1.0f - dot(s, s), 0.0f)));
+        sum += shadowRay(sv, p, n, bias, dir, 1e30f, -1);
     }
     return sum / (float)count;
 }
@@ -1217,22 +1178,35 @@ float3 lightResponse(
  * @param p         Точка.
  * @param n         Нормаль (против луча).
  * @param v         Единичный вектор от точки к наблюдателю.
+ * @param reflectDir Направление зеркального отражения (для размытого отражения неба).
  * @param bias      Смещение начала теневого луча.
  * @return Линейная яркость, исходящая из точки к наблюдателю.
  */
 float3 shadeLocal(
     __private const SceneView* sv, Surface s, float3 f0, float3 fView,
-    float3 p, float3 n, float3 v, float bias
+    float3 p, float3 n, float3 v, float3 reflectDir, float bias
 ) {
     float transmit = s.transparency * (1.0f - s.metallic);
     float3 diffuseWeight = (1.0f - s.metallic) * (1.0f - transmit) * ((float3)(1.0f) - fView);
+    float rough = smoothstep(0.05f, 0.65f, s.roughness);
 
-    float3 color = s.emission + s.albedo * diffuseWeight * sv->params.misc.x;
+    float3 color = s.emission;
+
+    // Небо -- такой же источник света, как солнце и лампы, и затеняется теми же теневыми лучами.
+    // Два вклада: рассеянная подсветка (ambient) и размытое отражение (шероховатая поверхность видит
+    // не предметы, а градиент неба). Оба умножаются коэффициент доли видимого неба -- иначе тень не могла бы
+    // затемнить то, что освещает небо.
+    float3 envWeight = fView * rough;
+    float ambient = sv->params.misc.x;
+    if (ambient > 0.0f || max(max(envWeight.x, envWeight.y), envWeight.z) > 0.001f) {
+        float3 skyVis = skyVisibility(sv, p, n, bias);
+        color += skyVis * (s.albedo * diffuseWeight * ambient + envWeight * skyGradient(sv, reflectDir));
+    }
 
     // Солнце.
     float3 l = sv->params.lightDir.xyz;
     if (dot(n, l) > 0.0f) {
-        float3 visibility = shadowVisibility(sv, p, n, bias);
+        float3 visibility = lightShadow(sv, p, n, bias, 1, l, sv->params.sunSoft.x, -1);
         if (max(max(visibility.x, visibility.y), visibility.z) > 0.0f)
             color += lightResponse(s, f0, diffuseWeight, n, v, l, sv->params.lightColor.xyz * visibility);
     }
@@ -1245,7 +1219,7 @@ float3 shadeLocal(
         float3 dir = toLight * rsqrt(dist2);
         if (dot(n, dir) <= 0.0f) continue;                // отвернулись -- тень не нужна
 
-        float3 visibility = pointShadowVisibility(sv, p, n, bias, light.position.xyz, light.position.w, light.info.x);
+        float3 visibility = lightShadow(sv, p, n, bias, 0, light.position.xyz, light.position.w, light.info.x);
         if (max(max(visibility.x, visibility.y), visibility.z) <= 0.0f) continue;
         float3 radiance = light.color.xyz * visibility / dist2;
         color += lightResponse(s, f0, diffuseWeight, n, v, dir, radiance);
@@ -1447,22 +1421,22 @@ float3 traceRadiance(__private const SceneView* sv, HitInfo first, float3 dir, f
             float3 fView = fresnelRough(f0, cosForFresnel, s.roughness);
             if (totalInternal) fView = (float3)(1.0f);          // полное внутреннее отражение
 
-            // Собственный вклад точки; оси террейна рисуются поверх, без освещения.
-            float3 own = shadeLocal(sv, s, f0, fView, hit.p, hit.n, v, bias);
+            float3 reflectDir = normalize(cur.d - 2.0f * dot(cur.d, hit.n) * hit.n);
+
+            // Собственный вклад точки (свечение, небо, солнце, лампы -- всё с тенями);
+            // оси террейна рисуются поверх, без освещения.
+            float3 own = shadeLocal(sv, s, f0, fView, hit.p, hit.n, v, reflectDir, bias);
             own = mix(own, overlayColor, overlayMask);
             radiance += cur.w * own;
 
             // Веса вторичных лучей. Разметка (оси) их гасит: оси не отражаются и не просвечивают.
+            // Шероховатая часть отражения (размытое небо) уже учтена в shadeLocal, здесь -- только гладкая.
             float keep = 1.0f - overlayMask;
             float rough = smoothstep(0.05f, 0.65f, s.roughness);
-            float3 reflectDir = normalize(cur.d - 2.0f * dot(cur.d, hit.n) * hit.n);
             float3 weightReflect = fView * (1.0f - rough) * keep;           // точное отражение лучом
-            float3 weightEnv = fView * rough * keep;                        // размытое: берем цвет неба
             float3 weightRefract = canRefract
                 ? (((float3)(1.0f) - fView) * (1.0f - metallic) * s.transparency * s.albedo * keep)
                 : (float3)(0.0f);
-
-            radiance += cur.w * weightEnv * skyGradient(sv, reflectDir);
 
             bool deeper = cur.depth < maxDepth;
             float3 reflectW = cur.w * weightReflect;

@@ -92,6 +92,19 @@ int parseInt(const std::string& s, int lineNo) {
 }
 
 /**
+ * @brief Разбирает флаг: допустимы только 0/1 и false/true (иначе опечатка молча выключала бы опцию).
+ * @param s      Текст значения.
+ * @param lineNo Номер строки.
+ * @return Значение флага.
+ */
+bool parseBool(const std::string& s, int lineNo) {
+    if (s == "1" || s == "true") return true;
+    if (s == "0" || s == "false") return false;
+    fail(lineNo, "expected 0/1 or true/false, got '" + s + "'");
+    return false;
+}
+
+/**
  * @brief Читает вершины, рёбра или грани из count строк .
  * @tparam Fn Функция вида void(std::istringstream&), парсящая одну строку.
  * @param file      Открытый файл сцены (позиция — сразу после заголовка блока).
@@ -410,9 +423,9 @@ void parseScene(const std::string& path, Scene& scene) {
             else if (key == "light_radius")
                 currentObject->lightRadius = parseFloat(value, lineNo);
             else if (key == "on_terrain")
-                currentObject->onTerrain = (value == "1" || value == "true");
+                currentObject->onTerrain = parseBool(value, lineNo);
             else if (key == "auto_orient")
-                currentObject->autoOrient = (value == "1" || value == "true");
+                currentObject->autoOrient = parseBool(value, lineNo);
             else if (!applyMaterialKey(currentObject->material, key, value, lineNo))
                 std::cerr << "Scene warning, line " << lineNo << ": unknown object key '" << key << "'" << std::endl;
         } else if (section == Section::Light) {
@@ -430,7 +443,7 @@ void parseScene(const std::string& path, Scene& scene) {
             if (key == "max_depth")
                 scene.render.maxDepth = parseInt(value, lineNo);
             else if (key == "shadows")
-                scene.render.shadows = (value == "1" || value == "true");
+                scene.render.shadows = parseBool(value, lineNo);
             else if (key == "shadow_samples")
                 scene.render.shadowSamples = parseInt(value, lineNo);
             else if (key == "ambient")
