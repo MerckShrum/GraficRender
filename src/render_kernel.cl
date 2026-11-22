@@ -83,7 +83,7 @@ typedef struct {
 
 // Точечный источник света -- объект-светильник (раскладка совпадает с GpuLight).
 typedef struct {
-    float4 position;     // xyz -- положение в мире
+    float4 position;     // xyz -- положение в мире, w -- радиус светящейся области (мягкие тени)
     float4 color;        // rgb -- цвет, умноженный на силу света
     int4   info;         // x -- номер объекта-владельца (его собственная сфера не затеняет свет)
 } LightGPU;
@@ -97,6 +97,8 @@ typedef struct {
     float4 misc;         // x -- рассеянная подсветка, y -- яркость диска солнца, z -- множитель ослепления, w -- alpha^2 его профиля GGX
     float4 sunDisk;      // xyz -- направление на диск солнца в небе, w -- косинус его углового радиуса
     int4   counts;       // x -- глубина трассировки, y -- число треугольников, z -- число узлов BVH, w -- число точечных источников
+    int4   shadow;       // x -- число теневых лучей на источник света (>= 1)
+    float4 sunSoft;      // x -- tan углового радиуса солнца (0 -- резкие тени)
 } SceneParamsGPU;
 
 // Готовый к растеризации треугольник (раскладка совпадает с GpuTriangle в gpu_types.h).
@@ -556,6 +558,7 @@ typedef struct {
     __global const float* heights;         // карта высот террейна
     TerrainGPU terrain;
     SceneParamsGPU params;
+    uint seed;                             // случайное сид: поворачивает узор теневых лучей
 } SceneView;
 
 // Результат поиска ближайшей поверхности вдоль луча.
@@ -871,10 +874,7 @@ HitInfo traceScene(__private const SceneView* sv, float3 o, float3 d, float tMin
  * @param bias Смещение начала луча вдоль нормали; без него поверхность затеняла бы сама себя.
  * @return RGB-множитель света: (1,1,1) -- без тени, (0,0,0) -- полная тень.
  */
-float3 shadowVisibility(__private const SceneView* sv, float3 p, float3 n, float bias) {
-    if (sv->params.lightDir.w < 0.5f) return (float3)(1.0f);   // тени выключены в сцене
-
-    float3 toLight = sv->params.lightDir.xyz;
+float3 shadowRay(__private const SceneView* sv, float3 p, float3 n, float bias, float3 toLight) {
     float3 origin = p + n * bias;
     float3 visibility = (float3)(1.0f);
 
@@ -909,11 +909,9 @@ float3 shadowVisibility(__private const SceneView* sv, float3 p, float3 n, float
  * @param owner    Номер объекта-светильника.
  * @return RGB-множитель света: (1,1,1) -- без тени, (0,0,0) -- полная тень.
  */
-float3 pointShadowVisibility(
+float3 pointShadowRay(
     __private const SceneView* sv, float3 p, float3 n, float bias, float3 lightPos, int owner
 ) {
-    if (sv->params.lightDir.w < 0.5f) return (float3)(1.0f);   // тени выключены в сцене
-
     float3 origin = p + n * bias;
     float3 visibility = (float3)(1.0f);
 
@@ -935,6 +933,170 @@ float3 pointShadowVisibility(
         origin = hit.p + dir * bias;                             // идем дальше за пересеченной поверхностью
     }
     return (float3)(0.0f);
+}
+
+// ---------------------------------------------------------------------------
+// Мягкие тени: много теневых лучей к разным точкам источника, результат усредняется
+// ---------------------------------------------------------------------------
+
+/** @brief Целочисленный хэш: из него получаем случайный для пикселя поворот узора лучей. */
+uint hashUint(uint x) {
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+
+/** @brief Наибольший общий делитель. */
+int gcdInt(int a, int b) {
+    while (b != 0) {
+        int t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+/**
+ * @brief Точка i из n на единичном диске: спираль Фогеля с поворотом.
+ *
+ * Радиус sqrt((i+0.5)/n), угол i * золотой угол -- диск покрывается равномерно. Весь узор
+ * поворачивается на случайный для пикселя угол: соседние пиксели получают разные узоры, и вместо
+ * видимых ступенек (полос из n резких теней) край полутени превращается в мелкий шум,
+ * который при усреднении глазом выглядит гладким градиентом.
+ *
+ * @param i        Номер точки (0..n-1).
+ * @param n        Число точек.
+ * @param rotation Поворот узора, радианы.
+ * @return Точка в диске радиуса 1.
+ */
+float2 diskSample(int i, int n, float rotation) {
+    const float goldenAngle = 2.39996323f;
+    float r = sqrt(((float)i + 0.5f) / (float)n);
+    float a = (float)i * goldenAngle + rotation;
+    return (float2)(r * cos(a), r * sin(a));
+}
+
+/** @brief Два вектора, перпендикулярных единичному w (вместе с ним -- ортонормированный базис). */
+void orthoBasis(float3 w, __private float3* u, __private float3* v) {
+    float3 helper = fabs(w.x) < 0.9f ? (float3)(1.0f, 0.0f, 0.0f) : (float3)(0.0f, 1.0f, 0.0f);
+    *u = normalize(cross(helper, w));
+    *v = cross(w, *u);
+}
+
+/**
+ * @brief Шаг перестановки лучей: j-й по порядку луч берет точку (j * stride) % n диска.
+ * Так даже первые несколько лучей разбросаны по всему диску, а не лежат кучкой у его центра.
+ * @param n Число лучей.
+ * @return Число, взаимно простое с n.
+ */
+int sampleStride(int n) {
+    int stride = max((int)((float)n * 0.6180339f), 1);
+    while (gcdInt(stride, n) != 1) ++stride;
+    return stride;
+}
+
+/** @brief Сколько первых лучей проверяются для раннего выхода (если все одинаковы -- остальные не нужны). */
+#define SHADOW_PROBE 4
+
+/**
+ * @brief Доля света солнца, доходящая до точки, с мягкими краями тени.
+ *
+ * Солнце -- не точка, а диск с угловым радиусом. Из точки пускается N теневых лучей (shadow_samples)
+ * к разным точкам этого диска, результаты усредняются. Диск виден целиком -- свет полный, не виден
+ * совсем -- тень, виден частично -- полутень: её яркость плавно меняется от 0 до 1, поэтому граница
+ * тени сглаживается. Усредняется RGB-множитель, а не "да/нет", поэтому цветные тени от стекла
+ * тоже смягчаются.
+ *
+ * Ранний выход: если первые SHADOW_PROBE лучей дали одинаковый результат (точка далеко от границы
+ * тени), остальные пропускаются -- полутень есть только у границы, так что почти весь кадр
+ * обходится несколькими лучами вместо N.
+ *
+ * @param sv   Данные сцены.
+ * @param p    Освещаемая точка.
+ * @param n    Нормаль (в сторону наблюдателя и света).
+ * @param bias Смещение начала луча вдоль нормали.
+ * @return RGB-множитель света: (1,1,1) -- без тени, (0,0,0) -- полная тень.
+ */
+float3 shadowVisibility(__private const SceneView* sv, float3 p, float3 n, float bias) {
+    if (sv->params.lightDir.w < 0.5f) return (float3)(1.0f);   // тени выключены в сцене
+
+    float3 center = sv->params.lightDir.xyz;
+    int count = sv->params.shadow.x;
+    float tanRadius = sv->params.sunSoft.x;
+    if (count <= 1 || tanRadius <= 0.0f)
+        return shadowRay(sv, p, n, bias, center);               // один луч -- жесткая тень
+
+    float3 u, v;
+    orthoBasis(center, &u, &v);
+    float rotation = 6.2831853f * (float)(sv->seed & 0xFFFFu) / 65536.0f;
+    int stride = sampleStride(count);
+
+    float3 sum = (float3)(0.0f);
+    float3 first = (float3)(0.0f);
+    bool uniform = true;
+    int probe = min(SHADOW_PROBE, count);
+    for (int j = 0; j < count; ++j) {
+        float2 s = diskSample((j * stride) % count, count, rotation);
+        float3 dir = normalize(center + (u * s.x + v * s.y) * tanRadius);
+        float3 vis = shadowRay(sv, p, n, bias, dir);
+        sum += vis;
+        if (j == 0) first = vis;
+        else if (j < probe) uniform = uniform && (fast_length(vis - first) < 1e-3f);
+        if (j == probe - 1 && uniform) return first;            // край тени далеко -- хватит нескольких лучей
+    }
+    return sum / (float)count;
+}
+
+/**
+ * @brief Доля света ТОЧЕЧНОГО источника, доходящая до точки, с мягкими краями тени.
+ *
+ * Светильник -- шар радиуса light.position.w.
+ * Теневые лучи идут к точкам диска этого радиуса, перпендикулярного направлению на светильник , и усредняются.
+ * Чем ближе предмет к освещаемой точке по сравнению со светильником, тем уже полутень.
+ * Ранний выход -- как у shadowVisibility.
+ *
+ * @param sv       Данные сцены.
+ * @param p        Освещаемая точка.
+ * @param n        Нормаль.
+ * @param bias     Смещение начала луча вдоль нормали.
+ * @param lightPos Центр светильника.
+ * @param radius   Радиус светящейся области.
+ * @param owner    Номер объекта-светильника.
+ * @return RGB-множитель света: (1,1,1) -- без тени, (0,0,0) -- полная тень.
+ */
+float3 pointShadowVisibility(
+    __private const SceneView* sv, float3 p, float3 n, float bias, float3 lightPos, float radius, int owner
+) {
+    if (sv->params.lightDir.w < 0.5f) return (float3)(1.0f);   // тени выключены в сцене
+
+    int count = sv->params.shadow.x;
+    if (count <= 1 || radius <= 0.0f)
+        return pointShadowRay(sv, p, n, bias, lightPos, owner);
+
+    float3 toLight = lightPos - p;
+    float3 w = toLight * rsqrt(max(dot(toLight, toLight), 1e-8f));
+    float3 u, v;
+    orthoBasis(w, &u, &v);
+    float rotation = 6.2831853f * (float)((sv->seed >> 8) & 0xFFFFu) / 65536.0f;
+    int stride = sampleStride(count);
+
+    float3 sum = (float3)(0.0f);
+    float3 first = (float3)(0.0f);
+    bool uniform = true;
+    int probe = min(SHADOW_PROBE, count);
+    for (int j = 0; j < count; ++j) {
+        float2 s = diskSample((j * stride) % count, count, rotation);
+        float3 target = lightPos + (u * s.x + v * s.y) * radius;
+        float3 vis = pointShadowRay(sv, p, n, bias, target, owner);
+        sum += vis;
+        if (j == 0) first = vis;
+        else if (j < probe) uniform = uniform && (fast_length(vis - first) < 1e-3f);
+        if (j == probe - 1 && uniform) return first;
+    }
+    return sum / (float)count;
 }
 
 // ---------------------------------------------------------------------------
@@ -1083,7 +1245,7 @@ float3 shadeLocal(
         float3 dir = toLight * rsqrt(dist2);
         if (dot(n, dir) <= 0.0f) continue;                // отвернулись -- тень не нужна
 
-        float3 visibility = pointShadowVisibility(sv, p, n, bias, light.position.xyz, light.info.x);
+        float3 visibility = pointShadowVisibility(sv, p, n, bias, light.position.xyz, light.position.w, light.info.x);
         if (max(max(visibility.x, visibility.y), visibility.z) <= 0.0f) continue;
         float3 radiance = light.color.xyz * visibility / dist2;
         color += lightResponse(s, f0, diffuseWeight, n, v, dir, radiance);
@@ -1432,6 +1594,7 @@ void render_kernel(
     sv.heights = heights;
     sv.terrain = terrainIn[0];
     sv.params = paramsIn[0];
+    sv.seed = hashUint((uint)x * 1973u + (uint)y * 9277u + 26699u);
 
     // Луч через пиксель -- обратная операция к projectPoint. Z-компонента в системе камеры
     // равна 1, так что параметр луча t равен глубине и сравним с глубиной треугольников.

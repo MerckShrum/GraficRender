@@ -89,7 +89,7 @@ PackedGeometry packGeometry(const Scene& scene) {
         // Объект-светильник: свет исходит из его положения (уже после привязки к террейну).
         if (src.lightIntensity > 0.0f) {
             GpuLight light{};
-            light.position = {src.position.x, src.position.y, src.position.z, 0.0f};
+            light.position = {src.position.x, src.position.y, src.position.z, src.lightRadius};
             light.color = {src.lightColor.x * src.lightIntensity, src.lightColor.y * src.lightIntensity,
                            src.lightColor.z * src.lightIntensity, 0.0f};
             light.info.x = objectIndex;
@@ -147,6 +147,10 @@ GpuSceneParams packSceneParams(const Scene& scene, const PackedGeometry& geometr
     out.counts.y = static_cast<int>(geometry.triangles.size());
     out.counts.z = static_cast<int>(geometry.bvh.nodes.size());
     out.counts.w = static_cast<int>(geometry.lights.size());
+
+    // Мягкие тени: число лучей и размер солнца (tan углового радиуса).
+    out.shadow.x = std::min(std::max(scene.render.shadowSamples, 1), 256);
+    out.sunSoft.x = std::tan(deg2rad(std::min(std::max(scene.light.radiusDeg, 0.0f), 30.0f)));
     return out;
 }
 

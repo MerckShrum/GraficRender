@@ -193,6 +193,10 @@ void validateMaterial(const Material& m, const std::string& owner) {
 void validateRender(const Scene& scene) {
     if (scene.light.intensity < 0.0f)
         throw std::runtime_error("light: intensity must be >= 0");
+    if (scene.light.radiusDeg < 0.0f || scene.light.radiusDeg > 30.0f)
+        throw std::runtime_error("light: radius must be in 0..30");
+    if (scene.render.shadowSamples < 1 || scene.render.shadowSamples > 256)
+        throw std::runtime_error("render: shadow_samples must be in 1..256");
     if (scene.render.ambient < 0.0f)
         throw std::runtime_error("render: ambient must be >= 0");
     if (scene.render.glare < 0.0f)
@@ -403,6 +407,8 @@ void parseScene(const std::string& path, Scene& scene) {
                 currentObject->lightIntensity = parseFloat(value, lineNo);
             else if (key == "light_color")
                 currentObject->lightColor = parseVec3(value, lineNo);
+            else if (key == "light_radius")
+                currentObject->lightRadius = parseFloat(value, lineNo);
             else if (key == "on_terrain")
                 currentObject->onTerrain = (value == "1" || value == "true");
             else if (key == "auto_orient")
@@ -416,6 +422,8 @@ void parseScene(const std::string& path, Scene& scene) {
                 scene.light.color = parseVec3(value, lineNo);
             else if (key == "intensity")
                 scene.light.intensity = parseFloat(value, lineNo);
+            else if (key == "radius")
+                scene.light.radiusDeg = parseFloat(value, lineNo);
             else
                 std::cerr << "Scene warning, line " << lineNo << ": unknown light key '" << key << "'" << std::endl;
         } else if (section == Section::Render) {
@@ -423,6 +431,8 @@ void parseScene(const std::string& path, Scene& scene) {
                 scene.render.maxDepth = parseInt(value, lineNo);
             else if (key == "shadows")
                 scene.render.shadows = (value == "1" || value == "true");
+            else if (key == "shadow_samples")
+                scene.render.shadowSamples = parseInt(value, lineNo);
             else if (key == "ambient")
                 scene.render.ambient = parseFloat(value, lineNo);
             else if (key == "sky_top")
@@ -469,6 +479,8 @@ void parseScene(const std::string& path, Scene& scene) {
             throw std::runtime_error("object '" + obj.name + "': light_intensity must be >= 0");
         if (obj.lightColor.x < 0.0f || obj.lightColor.y < 0.0f || obj.lightColor.z < 0.0f)
             throw std::runtime_error("object '" + obj.name + "': light_color must be >= 0");
+        if (obj.lightRadius < 0.0f)
+            throw std::runtime_error("object '" + obj.name + "': light_radius must be >= 0");
         if (obj.lightIntensity <= 0.0f)
             continue;
         ++lightCount;
