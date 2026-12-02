@@ -1,6 +1,6 @@
 /**
  * @file terrain.cpp
- * @brief Реализация процедурного террейна.
+ * @brief Реализация процедурного террейна
  */
 #include "GraficRender/terrain.h"
 
@@ -11,14 +11,11 @@
 namespace {
 
 /**
- * @brief Целочисленный хэш -> псевдослучайное число [-1, 1].
- *
- * Нужен, чтобы шум был детерминированным: одно и то же зерно всегда даёт один и тот же рельеф.
- *
- * @param x    Целая координата узла решётки по X.
- * @param z    Целая координата узла решётки по Z.
- * @param seed Зерно генератора.
- * @return Число из диапазона [-1, 1].
+ * @brief Преобразует целочисленный хеш в детерминированное число из [-1, 1]
+ * @param x    Целая координата узла решётки по X
+ * @param z    Целая координата узла решётки по Z
+ * @param seed Зерно генератора
+ * @return Число из диапазона [-1, 1]
  */
 float hashToUnit(int x, int z, int seed) {
     std::uint32_t h = static_cast<std::uint32_t>(x) * 374761393u
@@ -30,19 +27,19 @@ float hashToUnit(int x, int z, int seed) {
 }
 
 /**
- * @brief Сглаживающая кривая 3t^2 − 2t^3.
- * @param t [0, 1].
+ * @brief Сглаживающая кривая 3t^2 - 2t^3
+ * @param t [0, 1]
  */
 float smoothFade(float t) {
     return t * t * (3.0f - 2.0f * t);
 }
 
 /**
- * @brief Cлучайные числа в узлах решётки, между узлами сглаженная билинейная интерполяция.
- * @param x    Координата X (в единицах решётки).
- * @param z    Координата Z (в единицах решётки).
- * @param seed Сид.
- * @return Шум [-1, 1].
+ * @brief Cлучайные числа в узлах решётки, между узлами сглаженная билинейная интерполяция
+ * @param x    Координата X (в единицах решётки)
+ * @param z    Координата Z (в единицах решётки)
+ * @param seed Сид
+ * @return Шум [-1, 1]
  */
 float valueNoise(float x, float z, int seed) {
     const float fx = std::floor(x);
@@ -62,11 +59,11 @@ float valueNoise(float x, float z, int seed) {
 }
 
 /**
- * @brief Фрактальный шум: 5 октав, каждая вдвое мельче и вдвое слабее предыдущей.
- * @param x    Координата X (в единицах решётки первой октавы).
- * @param z    Координата Z.
- * @param seed Сид.
- * @return Значение, нормированное в [-1, 1].
+ * @brief Фрактальный шум: 5 октав, каждая вдвое мельче и вдвое слабее предыдущей
+ * @param x    Координата X (в единицах решётки первой октавы)
+ * @param z    Координата Z
+ * @param seed Сид
+ * @return Значение, нормированное в [-1, 1]
  */
 float fractalNoise(float x, float z, int seed) {
     float sum = 0.0f;
@@ -83,10 +80,10 @@ float fractalNoise(float x, float z, int seed) {
 }
 
 /**
- * @brief Плавная переход.
- * @param edge0 Начало.
- * @param edge1 Конец.
- * @param x     Аргумент.
+ * @brief Плавная переход
+ * @param edge0 Начало
+ * @param edge1 Конец
+ * @param x     Аргумент
  */
 float smoothstep(float edge0, float edge1, float x) {
     if (edge1 <= edge0)
@@ -116,7 +113,7 @@ void buildTerrain(TerrainData& terrain) {
             const float x = origin + static_cast<float>(ix) * cell;
             const float z = origin + static_cast<float>(iz) * cell;
 
-            // Плоская площадка
+            // Плоская площадка у начала координат
             const float dist = std::sqrt(x * x + z * z);
             const float mask = smoothstep(terrain.flatRadius, terrain.fadeRadius, dist);
 
@@ -167,14 +164,14 @@ void snapObjectsToTerrain(Scene& scene) {
         return;
 
     for (SceneObject& obj : scene.objects) {
-        if (!obj.onTerrain || obj.vertices.empty())
+        if (!obj.onTerrain || obj.vertices.empty() || !obj.motionPoints.empty())
             continue;
 
-        // Основание объекта -- вершины с минимальной локальной высотой
+        // Основание образуют вершины с минимальной локальной высотой
         float baseY = obj.vertices.front().y;
         for (const Vec3& v : obj.vertices) baseY = std::min(baseY, v.y);
 
-        // Берём самую низкую точку рельефа под основанием
+        // Ищем минимум высоты под основанием
         float lowest = terrainHeightAt(scene.terrain, obj.position.x, obj.position.z);
         for (const Vec3& v : obj.vertices) {
             if (v.y > baseY + 1e-4f)
@@ -186,7 +183,7 @@ void snapObjectsToTerrain(Scene& scene) {
                                                       obj.position.z + rotated.z));
         }
 
-        // Если основание лежит не в y = 0 (куб от -1 до 1), опускаем его на scale
+        // Учитываем смещение основания от локального y = 0
         obj.position.y += lowest - baseY * obj.scale.y;
     }
 }

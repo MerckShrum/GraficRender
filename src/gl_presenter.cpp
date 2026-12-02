@@ -1,6 +1,6 @@
 /**
  * @file gl_presenter.cpp
- * @brief Реализация вывода кадра через OpenGL (см. gl_presenter.h).
+ * @brief Вывод кадра через OpenGL
  */
 #include "GraficRender/gl_presenter.h"
 
@@ -25,8 +25,7 @@
 
 namespace {
 
-// Типы указателей на функции OpenGL выше версии 1.1: на Windows их нет в opengl32.lib,
-// адреса получаем во время работы через SDL_GL_GetProcAddress.
+// На Windows функции OpenGL выше 1.1 загружаются через SDL_GL_GetProcAddress
 using GlGenProc = void (APIENTRY*)(GLsizei, GLuint*);
 using GlDeleteProc = void (APIENTRY*)(GLsizei, const GLuint*);
 using GlBindProc = void (APIENTRY*)(GLenum, GLuint);
@@ -75,7 +74,7 @@ GlActiveTexProc pActiveTexture = nullptr;
 GlViewportProc pViewport = nullptr;
 GlBindFbProc pBindFramebuffer = nullptr;
 
-/** @brief Вершинный шейдер: передаёт позицию и текстурные координаты. */
+/** @brief Передаёт позицию и текстурные координаты */
 const char* kPresentVs = R"(#version 330 core
 layout(location = 0) in vec2 aPos;
 layout(location = 1) in vec2 aUv;
@@ -86,22 +85,22 @@ void main() {
 }
 )";
 
-/** @brief Фрагментный шейдер: берёт цвет из текстуры кадра, переворачивая ось Y. */
+/** @brief Читает цвет кадра с переворотом Y */
 const char* kPresentFs = R"(#version 330 core
 in vec2 vUv;
 out vec4 fragColor;
 uniform sampler2D uFrame;
 void main() {
-    // Ядро пишет y=0 сверху, OpenGL хранит y=0 снизу.
+    // Переворот Y согласует начало координат ядра и OpenGL
     fragColor = texture(uFrame, vec2(vUv.x, 1.0 - vUv.y));
 }
 )";
 
 /**
- * @brief Получает адрес функции OpenGL по имени.
- * @tparam T Тип указателя на функцию.
- * @param name Имя функции, например "glGenBuffers".
- * @return Указатель или `nullptr`, если драйвер её не поддерживает.
+ * @brief Получает адрес функции OpenGL по имени
+ * @tparam T Тип указателя на функцию
+ * @param name Имя функции, например "glGenBuffers"
+ * @return Указатель или `nullptr`, если драйвер её не поддерживает
  */
 template <typename T>
 T loadGl(const char* name) {
@@ -109,8 +108,8 @@ T loadGl(const char* name) {
 }
 
 /**
- * @brief Загружает все функции OpenGL, нужные для вывода кадра.
- * @return `true`, если обязательные функции найдены.
+ * @brief Загружает все функции OpenGL, нужные для вывода кадра
+ * @return `true`, если обязательные функции найдены
  */
 bool loadGlProcs() {
     pGenVertexArrays = loadGl<GlGenProc>("glGenVertexArrays");
@@ -144,11 +143,11 @@ bool loadGlProcs() {
 }
 
 /**
- * @brief Компилирует один шейдер и печатает лог при ошибке.
- * @param type   GL_VERTEX_SHADER или GL_FRAGMENT_SHADER.
- * @param source Исходный текст шейдера.
- * @param label  Имя для сообщения об ошибке.
- * @return Идентификатор шейдера или 0 при ошибке компиляции.
+ * @brief Компилирует один шейдер и печатает лог при ошибке
+ * @param type   GL_VERTEX_SHADER или GL_FRAGMENT_SHADER
+ * @param source Исходный текст шейдера
+ * @param label  Имя для сообщения об ошибке
+ * @return Идентификатор шейдера или 0 при ошибке компиляции
  */
 GLuint compileShader(GLenum type, const char* source, const char* label) {
     const GLuint shader = pCreateShader(type);
@@ -222,8 +221,7 @@ bool GlPresenter::createQuad() {
         return false;
     }
 
-    // Один большой треугольник покрывает весь экран (быстрее и проще, чем два). Каждая
-    // вершина — (x, y, u, v). y=0 в UV — верх экрана после переворота в шейдере.
+    // Один треугольник покрывает весь экран
     const float triangle[] = {
         -1.0f, -1.0f, 0.0f, 0.0f,
          3.0f, -1.0f, 2.0f, 0.0f,

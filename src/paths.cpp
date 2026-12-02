@@ -1,6 +1,6 @@
 /**
  * @file paths.cpp
- * @brief Реализация поиска файлов.
+ * @brief Поиск файлов
  */
 #include "GraficRender/paths.h"
 

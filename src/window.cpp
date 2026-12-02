@@ -1,6 +1,6 @@
 /**
  * @file window.cpp
- * @brief Реализация окна SDL + OpenGL.
+ * @brief Реализация окна SDL + OpenGL
  */
 #include "GraficRender/window.h"
 
@@ -20,13 +20,12 @@ bool Window::create(const char* title, int desiredWidth, int desiredHeight) {
     }
     sdlStarted = true;
 
-    // OpenGL окно
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
-    // Уменьшение экрана, если размер монитора меньше
+    // Ограничиваем размер окна размером экрана
     SDL_Rect usable{};
     if (SDL_GetDisplayUsableBounds(0, &usable) == 0 && usable.w > 0 && usable.h > 0) {
         desiredWidth = std::min(desiredWidth, usable.w);
@@ -48,7 +47,7 @@ bool Window::create(const char* title, int desiredWidth, int desiredHeight) {
         destroy();
         return false;
     }
-    SDL_GL_SetSwapInterval(0);   // без вертикальной синхронизации: FPS ограничивает только GPU
+    SDL_GL_SetSwapInterval(0);   // Отключаем вертикальную синхронизацию
     SDL_GL_MakeCurrent(window, glContext);
     return true;
 }

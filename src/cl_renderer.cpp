@@ -1,12 +1,13 @@
 /**
  * @file cl_renderer.cpp
- * @brief Реализация рендерера на OpenCL.
+ * @brief Рендерер OpenCL
  */
 #include "GraficRender/cl_renderer.h"
 #include "GraficRender/paths.h"
 
 #include <algorithm>
 #include <iostream>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -20,14 +21,11 @@
 namespace {
 
 /**
- * @brief Создаёт буфер only read с копией данных вектора.
- *
- * Пустой вектор заменяется одним нулевым элементом: OpenCL не принимает буферы нулевого размера.
- *
- * @tparam T Тип элемента (структура в формате GPU).
- * @param context Контекст OpenCL.
- * @param data    Данные для копирования.
- * @return Буфер на устройстве.
+ * @brief Создаёт буфер только для чтения с нулевым элементом вместо пустого вектора
+ * @tparam T Тип элемента (структура в формате GPU)
+ * @param context Контекст OpenCL
+ * @param data    Данные для копирования
+ * @return Буфер на устройстве
  */
 template <typename T>
 cl::Buffer makeReadBuffer(const cl::Context& context, const std::vector<T>& data) {
@@ -38,10 +36,8 @@ cl::Buffer makeReadBuffer(const cl::Context& context, const std::vector<T>& data
 }
 
 /**
- * @brief Читает исходник ядра.
- *
- *
- * @return Текст ядра или пустая строка, если файл не найден.
+ * @brief Читает исходник ядра
+ * @return Текст ядра или пустая строка, если файл не найден
  */
 std::string readKernelSource() {
     const std::string path = findExistingFile({
@@ -64,9 +60,7 @@ CLRenderer::~CLRenderer() {
     cleanup();
 }
 
-// ---------------------------------------------------------------------------
 // Инициализация
-// ---------------------------------------------------------------------------
 
 bool CLRenderer::init(int w, int h) {
     width = w;
@@ -78,13 +72,13 @@ bool CLRenderer::init(int w, int h) {
     try {
         if (!createClDevice(dev))
             return false;
-        // Изображение создается до компиляции ядра. От этого зависит куда ядро будет писать кадр (изображенгие или буфер)
+        // Формат вывода ядра зависит от наличия общей текстуры
         createSharedImage();
         if (!compileKernels())
             return false;
         createFrameBuffers();
 
-        // Пустая сцена, чтобы у ядра были корректные аргументы до первого setScene
+        // Пустая сцена задаёт начальные аргументы ядра
         cameraStaging = packCamera(CameraData{}, width, height);
         cameraBuffer = cl::Buffer(dev.context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
                                   sizeof(cameraStaging), &cameraStaging);
@@ -105,7 +99,7 @@ void CLRenderer::createSharedImage() {
     sharedImage = cl::ImageGL();
     if (!dev.glSharing)
         return;
-    // При включённых исключениях конструктор срет ошибкой
+    // При включённых исключениях конструктор может выбросить cl::Error
     try {
         sharedImage = cl::ImageGL(dev.context, CL_MEM_WRITE_ONLY, GL_TEXTURE_2D, 0, presenter.texture());
     } catch (const cl::Error& e) {
@@ -134,12 +128,11 @@ bool CLRenderer::resize(int w, int h) {
     pixelCount = static_cast<size_t>(w) * static_cast<size_t>(h);
 
     try {
-        // Дроп старой текстуры
         sharedImage = cl::ImageGL();
         if (!presenter.resize(w, h))
             return false;
         createSharedImage();
-        // Пересборка ядра под другой вывод в случае проблемы
+        // Пересобираем ядро при смене формата вывода
         if (kernelWritesImage != dev.glSharing && !compileKernels())
             return false;
         createFrameBuffers();
@@ -152,20 +145,19 @@ bool CLRenderer::resize(int w, int h) {
     return true;
 }
 
-// ---------------------------------------------------------------------------
 // Сцена и камера
-// ---------------------------------------------------------------------------
 
 bool CLRenderer::setScene(const Scene& scene) {
     if (!kernelReady)
         return false;
     try {
-        const PackedGeometry geometry = packGeometry(scene);
+        PackedGeometry geometry = packGeometry(scene);
         uploadGeometry(geometry);
         uploadParams(packSceneParams(scene, geometry));
         uploadTerrain(scene.terrain);
         setCamera(scene.camera);
         bindKernelArgs();
+        animatedGeometry = geometry.animatedObjects.empty() ? PackedGeometry{} : std::move(geometry);
     } catch (const cl::Error& e) {
         std::cerr << "Scene upload failed: " << e.what() << " (" << e.err() << ")" << std::endl;
         return false;
@@ -175,10 +167,44 @@ bool CLRenderer::setScene(const Scene& scene) {
     return true;
 }
 
+bool CLRenderer::setAnimationTime(double elapsedSeconds) {
+    if (!kernelReady)
+        return false;
+    if (animatedGeometry.animatedObjects.empty())
+        return true;
+
+    animateGeometry(animatedGeometry, elapsedSeconds);
+    bool geometryMoved = false;
+    try {
+        for (const AnimatedObject& motion : animatedGeometry.animatedObjects) {
+            if (!motion.relativeTriangles.empty()) {
+                const size_t first = motion.firstTriangle;
+                dev.queue.enqueueWriteBuffer(worldTriBuffer, CL_TRUE, first * sizeof(GpuWorldTri),
+                                             motion.relativeTriangles.size() * sizeof(GpuWorldTri),
+                                             animatedGeometry.triangles.data() + first);
+                geometryMoved = true;
+            }
+            if (motion.lightIndex) {
+                const size_t index = *motion.lightIndex;
+                dev.queue.enqueueWriteBuffer(lightBuffer, CL_TRUE, index * sizeof(GpuLight),
+                                             sizeof(GpuLight), &animatedGeometry.lights[index]);
+            }
+        }
+        if (geometryMoved) {
+            const auto& nodes = animatedGeometry.bvh.nodes;
+            dev.queue.enqueueWriteBuffer(bvhNodeBuffer, CL_TRUE, 0, nodes.size() * sizeof(GpuBvhNode), nodes.data());
+        }
+    } catch (const cl::Error& e) {
+        std::cerr << "Animation upload failed: " << e.what() << " (" << e.err() << ")" << std::endl;
+        return false;
+    }
+    return true;
+}
+
 void CLRenderer::uploadGeometry(const PackedGeometry& geometry) {
     objectCount = static_cast<int>(geometry.materials.size());
     faceCount = static_cast<int>(geometry.triangles.size());
-    triangleCount = 2 * faceCount;   // каждый полигон после обрезки дает до двух экранных треугольников
+    triangleCount = 2 * faceCount;   // Обрезка даёт до двух треугольников на грань
 
     materialBuffer = makeReadBuffer(dev.context, geometry.materials);
     worldTriBuffer = makeReadBuffer(dev.context, geometry.triangles);
@@ -218,9 +244,7 @@ bool CLRenderer::setCamera(const CameraData& camera) {
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// Ядро  и кадр
-// ---------------------------------------------------------------------------
+// Ядра и кадр
 
 bool CLRenderer::compileKernels() {
     const std::string sourceCode = readKernelSource();
@@ -232,7 +256,6 @@ bool CLRenderer::compileKernels() {
     sources.push_back({sourceCode.c_str(), sourceCode.length()});
     program = cl::Program(dev.context, sources);
 
-    // Тайлы
     const size_t maxGroup = dev.device.getInfo<CL_DEVICE_MAX_WORK_GROUP_SIZE>();
     tileSize = 4;
     for (int candidate : {16, 8}) {
@@ -242,7 +265,7 @@ bool CLRenderer::compileKernels() {
         }
     }
 
-    // С CL-GL interop ядро пишет сразу в изображение (текстуру окна).
+    // При CL-GL interop ядро пишет в текстуру окна
     std::string options = "-DTILE_W=" + std::to_string(tileSize) + " -DTILE_H=" + std::to_string(tileSize);
     if (dev.glSharing) options += " -DOUTPUT_IMAGE";
     try {
@@ -259,7 +282,6 @@ bool CLRenderer::compileKernels() {
 }
 
 void CLRenderer::bindKernelArgs() {
-    // setup_triangles
     setupKernel.setArg(0, cameraBuffer);
     setupKernel.setArg(1, worldTriBuffer);
     setupKernel.setArg(2, faceCount);
@@ -267,7 +289,6 @@ void CLRenderer::bindKernelArgs() {
     setupKernel.setArg(4, height);
     setupKernel.setArg(5, triangleBuffer);
 
-    // render_kernel
     if (dev.glSharing)
         kernel.setArg(0, sharedImage);
     else
@@ -294,18 +315,18 @@ void CLRenderer::render() {
     std::vector<cl::Memory> shared{sharedImage};
     try {
         if (dev.glSharing) {
-            // Ожидание завершения GL, чтобы отдать текстуру в CL
+            // Ждём OpenGL перед передачей текстуры OpenCL
             glFinish();
             dev.queue.enqueueAcquireGLObjects(&shared);
         }
 
-        // Проекция полигонов на экран: один поток на полигон
+        // Один поток на грань при проекции
         if (faceCount > 0) {
             dev.queue.enqueueNDRangeKernel(setupKernel, cl::NullRange,
                                            cl::NDRange(static_cast<size_t>(faceCount)), cl::NullRange);
         }
 
-        // Видимость по тайлам, затем освещение, тени и лучи: рабочая группа = один тайл экрана
+        // Одна рабочая группа на плитку экрана
         const size_t tile = static_cast<size_t>(tileSize);
         const size_t globalX = (static_cast<size_t>(width) + tile - 1) / tile * tile;
         const size_t globalY = (static_cast<size_t>(height) + tile - 1) / tile * tile;
@@ -314,7 +335,7 @@ void CLRenderer::render() {
 
         if (dev.glSharing) {
             dev.queue.enqueueReleaseGLObjects(&shared);
-            // GL ждет, пока CL не отпустил текстуру
+            // OpenGL ждёт освобождения текстуры OpenCL
             dev.queue.finish();
         }
     } catch (const cl::Error& e) {

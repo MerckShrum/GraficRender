@@ -7,7 +7,7 @@ fov = 55
 [light]
 direction = 0.80 0.40 -0.10
 color = 1.0 0.96 0.88
-intensity = 0.1
+intensity = 0.5
 radius = 2.0
 
 
@@ -324,13 +324,22 @@ faces = 80
 
 [object]
 name = lamp_cool
-position = -5.0 1.0 7.5
-on_terrain = 1
+motion_speed = 4
+motion_points = 9
+-9.0 2.5 0.0
+-6.2 2.5 1.2
+-5.0 2.5 4.0
+-6.2 2.5 6.8
+-9.0 2.5 8.0
+-11.8 2.5 6.8
+-13.0 2.5 4.0
+-11.8 2.5 1.2
+-9.0 2.5 0.0
 scale = 0.01 0.01 0.01
 auto_orient = 1
 roughness = 0.5
 color = 0.10 0.10 0.10
-light_intensity = 20
+light_intensity = 10
 light_color = 0.30 0.60 1.00
 light_radius = 0.5
 

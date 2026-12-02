@@ -1,6 +1,6 @@
 /**
  * @file cl_device.h
- * @brief Выбор устройства OpenCL и создание контекста (по возможности общего с OpenGL).
+ * @brief Выбор устройства OpenCL и создание контекста (по возможности общего с OpenGL)
  */
 #ifndef GRAFICRENDER_CL_DEVICE_H
 #define GRAFICRENDER_CL_DEVICE_H
@@ -17,26 +17,21 @@
 
 #include <CL/opencl.hpp>
 
-/** @brief Всё, что нужно для работы с выбранным устройством OpenCL. */
+/** @brief Устройство OpenCL и его контекст */
 struct ClDevice {
-    cl::Platform platform;        ///< Выбранная платформа (драйвер).
-    cl::Device device;            ///< Выбранное устройство (видеокарта).
-    cl::Context context;          ///< Контекст на этом устройстве.
-    cl::CommandQueue queue;       ///< Очередь команд (порядок выполнения -- как отправлено).
-    bool glSharing = false;       ///< `true`, если контекст общий с OpenGL (CL-GL interop).
+    cl::Platform platform;        ///< Выбранная платформа
+    cl::Device device;            ///< Выбранное устройство
+    cl::Context context;
+    cl::CommandQueue queue;       ///< Очередь команд в порядке отправки
+    bool glSharing = false;       ///< Общий контекст OpenCL и OpenGL
 };
 
 /**
- * @brief Выбирает устройство и создаёт контекст и очередь.
- *
- * Сначала перебирает все платформы и пытается получить контекст, общий с текущим контекстом
- * OpenGL (тогда кадр можно писать прямо в текстуру окна). Если не вышло -- берёт первое GPU,
- * а при его отсутствии любое устройство, и кадр придётся читать на CPU.
- *
- * @note OpenGL-контекст окна должен быть текущим.
- * @param[out] out Результат.
- * @return true, если устройство найдено.
+ * @brief Создаёт контекст и очередь, предпочитая устройство с CL-GL interop, затем GPU и затем любое устройство
+ * @note OpenGL-контекст окна должен быть текущим
+ * @param[out] out Результат
+ * @return true, если устройство найдено
  */
 bool createClDevice(ClDevice& out);
 
-#endif //GRAFICRENDER_CL_DEVICE_H
+#endif // GRAFICRENDER_CL_DEVICE_H

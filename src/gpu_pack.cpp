@@ -1,24 +1,50 @@
 /**
  * @file gpu_pack.cpp
- * @brief Реализация упаковки данных для GPU.
+ * @brief Упаковка данных для GPU
  */
 #include "GraficRender/gpu_pack.h"
 #include "GraficRender/math3d.h"
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <utility>
 
 namespace {
 
+Vec3 motionPosition(const AnimatedObject& motion, double elapsedSeconds) {
+    const double length = motion.distances.back();
+    if (length == 0.0 || !std::isfinite(elapsedSeconds) || elapsedSeconds <= 0.0)
+        return motion.points.front();
+    const double cycle = 2.0 * length;
+    double distance = std::fmod(elapsedSeconds, cycle / motion.speed) * motion.speed;
+    if (distance > length)
+        distance = cycle - distance;
+    const auto end = std::upper_bound(motion.distances.begin(), motion.distances.end(), distance);
+    if (end == motion.distances.end())
+        return motion.points.back();
+
+    const auto next = std::distance(motion.distances.begin(), end);
+    const double start = motion.distances[next - 1];
+    const double fraction = (distance - start) / (*end - start);
+    const Vec3& a = motion.points[next - 1];
+    const Vec3& b = motion.points[next];
+    return {static_cast<float>(a.x * (1.0 - fraction) + b.x * fraction),
+            static_cast<float>(a.y * (1.0 - fraction) + b.y * fraction),
+            static_cast<float>(a.z * (1.0 - fraction) + b.z * fraction)};
+}
+
+GpuWorldTri translateTriangle(const GpuWorldTri& triangle, const Vec3& position) {
+    const auto translate = [&](const GpuFloat4& v) {
+        return GpuFloat4{v.x + position.x, v.y + position.y, v.z + position.z, v.w};
+    };
+    return {translate(triangle.v0), translate(triangle.v1), translate(triangle.v2), triangle.info};
+}
+
 /**
- * @brief Выравнивает обход граней наружу от центра фигуры.
- *
- * Если нормаль грани смотрит от центра внутрь — меняет местами две вершины (работает только для выпуклых)
- * Включается ключом auto_orient в сцене.
- *
- * @param vertices Вершины объекта.
- * @param[in,out] faces Грани объекта; у части из них меняется порядок вершин.
+ * @brief Ориентирует грани выпуклого тела наружу при включённом auto_orient
+ * @param vertices Вершины объекта
+ * @param[in,out] faces Грани объекта; у части из них меняется порядок вершин
  */
 void makeOutward(const std::vector<Vec3>& vertices, std::vector<Tri>& faces) {
     Vec3 center{};
@@ -67,41 +93,61 @@ PackedGeometry packGeometry(const Scene& scene) {
     PackedGeometry out;
 
     for (const SceneObject& src : scene.objects) {
+        AnimatedObject* motion = nullptr;
+        Vec3 position = src.position;
+        if (!src.motionPoints.empty()) {
+            motion = &out.animatedObjects.emplace_back();
+            motion->points = src.motionPoints;
+            motion->speed = src.motionSpeed.value_or(1.0f);
+            motion->firstTriangle = out.triangles.size();
+            motion->distances.push_back(0.0);
+            for (std::size_t i = 1; i < motion->points.size(); ++i) {
+                const Vec3& a = motion->points[i - 1];
+                const Vec3& b = motion->points[i];
+                const double segment = std::hypot(static_cast<double>(b.x) - a.x,
+                                                  static_cast<double>(b.y) - a.y,
+                                                  static_cast<double>(b.z) - a.z);
+                motion->distances.push_back(motion->distances.back() + segment);
+            }
+            position = motion->points.front();
+        }
+
         std::vector<Tri> faces = src.faces;
         if (src.autoOrient)
             makeOutward(src.vertices, faces);
 
-        // Локальные оси объекта, отмасштабированные и повернутые в мир:
-        // мировая точка = X * x + Y * y + Z * z + положение.
+        // Мировая точка равна X * x + Y * y + Z * z + position, где X, Y, Z -- преобразованные локальные оси
         const float pitch = src.rotationDeg.x;
         const float yaw = src.rotationDeg.y;
         const float roll = src.rotationDeg.z;
         const Vec3 axisX = rotateYawPitchRoll({src.scale.x, 0.0f, 0.0f}, pitch, yaw, roll);
         const Vec3 axisY = rotateYawPitchRoll({0.0f, src.scale.y, 0.0f}, pitch, yaw, roll);
         const Vec3 axisZ = rotateYawPitchRoll({0.0f, 0.0f, src.scale.z}, pitch, yaw, roll);
-        auto toWorld = [&](const Vec3& p) {
-            return add(add(add(mul(axisX, p.x), mul(axisY, p.y)), mul(axisZ, p.z)), src.position);
+        const Vec3 triangleOrigin = motion ? Vec3{} : position;
+        auto transformVertex = [&](const Vec3& p) {
+            return add(add(add(mul(axisX, p.x), mul(axisY, p.y)), mul(axisZ, p.z)), triangleOrigin);
         };
 
         const int objectIndex = static_cast<int>(out.materials.size());
         out.materials.push_back(packMaterial(src.material));
 
-        // Объект-светильник: свет исходит из его положения (уже после привязки к террейну).
         if (src.lightIntensity > 0.0f) {
             GpuLight light{};
-            light.position = {src.position.x, src.position.y, src.position.z, src.lightRadius};
+            light.position = {position.x, position.y, position.z, src.lightRadius};
             light.color = {src.lightColor.x * src.lightIntensity, src.lightColor.y * src.lightIntensity,
                            src.lightColor.z * src.lightIntensity, 0.0f};
             light.info.x = objectIndex;
+            if (motion)
+                motion->lightIndex = out.lights.size();
             out.lights.push_back(light);
         }
 
         for (const Tri& tri : faces) {
-            const Vec3 a = toWorld(src.vertices[tri.a]);
-            const Vec3 b = toWorld(src.vertices[tri.b]);
-            const Vec3 c = toWorld(src.vertices[tri.c]);
+            const Vec3 a = transformVertex(src.vertices[tri.a]);
+            const Vec3 b = transformVertex(src.vertices[tri.b]);
+            const Vec3 c = transformVertex(src.vertices[tri.c]);
 
-            // Вырожденная грань (нулевая площадь) не имеет нормали и только мешала бы лучам.
+            // Отбрасываем грани нулевой площади
             const Vec3 n = cross(sub(b, a), sub(c, a));
             if (dot(n, n) < 1e-12f)
                 continue;
@@ -111,7 +157,9 @@ PackedGeometry packGeometry(const Scene& scene) {
             world.v1 = {b.x, b.y, b.z, 0.0f};
             world.v2 = {c.x, c.y, c.z, 0.0f};
             world.info.x = objectIndex;
-            out.triangles.push_back(world);
+            if (motion)
+                motion->relativeTriangles.push_back(world);
+            out.triangles.push_back(motion ? translateTriangle(world, position) : world);
         }
     }
 
@@ -119,12 +167,29 @@ PackedGeometry packGeometry(const Scene& scene) {
     return out;
 }
 
+void animateGeometry(PackedGeometry& geometry, double elapsedSeconds) {
+    bool hasMovingTriangles = false;
+    for (const AnimatedObject& motion : geometry.animatedObjects) {
+        const Vec3 position = motionPosition(motion, elapsedSeconds);
+        for (std::size_t i = 0; i < motion.relativeTriangles.size(); ++i)
+            geometry.triangles[motion.firstTriangle + i] = translateTriangle(motion.relativeTriangles[i], position);
+        hasMovingTriangles |= !motion.relativeTriangles.empty();
+
+        if (motion.lightIndex) {
+            GpuFloat4& lightPosition = geometry.lights[*motion.lightIndex].position;
+            lightPosition = {position.x, position.y, position.z, lightPosition.w};
+        }
+    }
+    if (hasMovingTriangles)
+        refitBvh(geometry.bvh, geometry.triangles);
+}
+
 GpuSceneParams packSceneParams(const Scene& scene, const PackedGeometry& geometry) {
     GpuSceneParams out{};
 
     Vec3 dir = scene.light.direction;
     if (length(dir) < 1e-6f)
-        dir = {0.0f, 1.0f, 0.0f};   // нулевое направление -- свет сверху
+        dir = {0.0f, 1.0f, 0.0f};   // Нулевое направление заменяем светом сверху
     dir = normalize(dir);
     out.lightDir = {dir.x, dir.y, dir.z, scene.render.shadows ? 1.0f : 0.0f};
 
@@ -132,12 +197,12 @@ GpuSceneParams packSceneParams(const Scene& scene, const PackedGeometry& geometr
     out.lightColor = {scene.light.color.x * k, scene.light.color.y * k, scene.light.color.z * k, 0.0f};
     out.skyTop = {scene.render.skyTop.x, scene.render.skyTop.y, scene.render.skyTop.z, 0.0f};
     out.skyBottom = {scene.render.skyBottom.x, scene.render.skyBottom.y, scene.render.skyBottom.z, 0.0f};
-    // Параметр GGX для блума: как у материала (alpha = roughness^2, не меньше 0.01), в ядро идет alpha^2
+    // Для GGX передаём alpha^2, где alpha = max(roughness^2, 0.01)
     const float glareAlpha = std::max(scene.render.glareRoughness * scene.render.glareRoughness, 0.01f);
     const float glareAlpha2 = glareAlpha * glareAlpha;
     out.misc = {scene.render.ambient, scene.render.sunBrightness, scene.render.glare, glareAlpha2};
 
-    // Диск солнца на небе: по умолчанию там же, откуда идет свет.
+    // По умолчанию диск солнца совпадает с направлением света
     Vec3 sky = scene.render.sunDirection ? *scene.render.sunDirection : dir;
     sky = normalize(sky);
     const float cosRadius = scene.render.sunSize > 0.0f ? std::cos(deg2rad(scene.render.sunSize)) : 2.0f;
@@ -148,7 +213,7 @@ GpuSceneParams packSceneParams(const Scene& scene, const PackedGeometry& geometr
     out.counts.z = static_cast<int>(geometry.bvh.nodes.size());
     out.counts.w = static_cast<int>(geometry.lights.size());
 
-    // Мягкие тени: число лучей и размер солнца (tan углового радиуса).
+    // Для мягких теней передаём число лучей и тангенс углового радиуса солнца
     out.shadow.x = std::min(std::max(scene.render.shadowSamples, 1), 256);
     out.sunSoft.x = std::tan(deg2rad(std::min(std::max(scene.light.radiusDeg, 0.0f), 30.0f)));
     return out;
@@ -160,7 +225,7 @@ PackedTerrain packTerrain(const TerrainData& terrain) {
     const bool valid = terrain.enabled && terrain.resolution > 0 && terrain.heights.size() == verts * verts;
 
     if (!valid) {
-        out.heights.assign(1, 0.0f);   // костыль
+        out.heights.assign(1, 0.0f);   // OpenCL требует непустой буфер
         return out;
     }
 

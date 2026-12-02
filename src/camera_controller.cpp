@@ -1,6 +1,6 @@
 /**
  * @file camera_controller.cpp
- * @brief Реализация управления камерой.
+ * @brief Управление камерой
  */
 #include "GraficRender/camera_controller.h"
 #include "GraficRender/math3d.h"

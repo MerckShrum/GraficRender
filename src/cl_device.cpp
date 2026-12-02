@@ -1,6 +1,6 @@
 /**
  * @file cl_device.cpp
- * @brief Реализация выбора устройства OpenCL.
+ * @brief Выбор устройства OpenCL
  */
 #include "GraficRender/cl_device.h"
 
@@ -29,11 +29,10 @@
 namespace {
 
 /**
- * @brief Список устройств платформы заданного типа.
- *
- * @param candidate Платформа.
- * @param type      Тип устройств (CL_DEVICE_TYPE_GPU, CL_DEVICE_TYPE_ALL…).
- * @return Найденные устройства.
+ * @brief Список устройств платформы заданного типа
+ * @param candidate Платформа
+ * @param type      Тип устройств (CL_DEVICE_TYPE_GPU, CL_DEVICE_TYPE_ALL...)
+ * @return Найденные устройства
  */
 std::vector<cl::Device> devicesOfType(const cl::Platform& candidate, cl_device_type type) {
     std::vector<cl::Device> devices;
@@ -46,14 +45,10 @@ std::vector<cl::Device> devicesOfType(const cl::Platform& candidate, cl_device_t
 }
 
 /**
- * @brief Попытка создать контекст OpenCL, общий с текущим контекстом OpenGL.
- *
- * Если контекст создан -- кадр можно писать прямо в текстуру окна, без копии через CPU.
- * Windows (WGL) и Linux/X11 (GLX).
- *
- * @param candidate Проверяемая платформа.
- * @param[out] out  При успехе заполняются platform/device/context.
- * @return true, если общий контекст создан.
+ * @brief Пытается создать общий контекст OpenCL и OpenGL через WGL или GLX
+ * @param candidate Проверяемая платформа
+ * @param[out] out  При успехе заполняются platform/device/context
+ * @return true, если общий контекст создан
  */
 bool trySharedContext(const cl::Platform& candidate, ClDevice& out) {
 #if defined(_WIN32) || defined(GRAFIC_GLX_SHARING)
@@ -78,7 +73,7 @@ bool trySharedContext(const cl::Platform& candidate, ClDevice& out) {
     if (!getDevices)
         return false;
 
-    // Устройство, на котором живёт текущий GL-контекст
+    // Устройство текущего контекста OpenGL
     cl_device_id glDevice = nullptr;
     const cl_int err = getDevices(props, CL_CURRENT_DEVICE_FOR_GL_CONTEXT_KHR,
                                   sizeof(glDevice), &glDevice, nullptr);
@@ -112,7 +107,7 @@ bool createClDevice(ClDevice& out) {
         return false;
     }
 
-    // Поиск девайса, которай умеет делиться контекстом с OpenGL
+    // Поиск устройства с поддержкой CL-GL interop
     for (const cl::Platform& candidate : platforms) {
         if (trySharedContext(candidate, out)) {
             out.glSharing = true;
@@ -121,7 +116,7 @@ bool createClDevice(ClDevice& out) {
         }
     }
 
-    // Если не нашлось, первая видюха, далее встройка
+    // Без interop выбираем первое GPU, затем любое устройство
     if (!out.glSharing) {
         for (const cl_device_type type : {static_cast<cl_device_type>(CL_DEVICE_TYPE_GPU),
                                           static_cast<cl_device_type>(CL_DEVICE_TYPE_ALL)}) {

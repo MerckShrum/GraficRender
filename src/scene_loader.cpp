@@ -1,11 +1,12 @@
 /**
  * @file scene_loader.cpp
- * @brief Реализация чтения .gscene.
+ * @brief Реализация чтения .gscene
  */
 #include "GraficRender/scene_loader.h"
 #include "GraficRender/terrain.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -15,9 +16,9 @@
 namespace {
 
 /**
- * @brief Убирает пробелы и переводы строк по краям.
- * @param s Сырая строка.
- * @return Приготовленная строка.
+ * @brief Убирает пробелы и переводы строк по краям
+ * @param s Сырая строка
+ * @return Приготовленная строка
  */
 std::string trim(const std::string& s) {
     size_t a = s.find_first_not_of(" \t\r\n");
@@ -28,20 +29,20 @@ std::string trim(const std::string& s) {
 }
 
 /**
- * @brief Исключение с сообщением об ошибке парсинга и номером строки.
- * @param lineNo  Номер строки файла.
- * @param message Ошибка.
- * @note Исключение перехватывает loadScene() и превращает в текст error.
+ * @brief Ошибка разбора с номером строки
+ * @param lineNo  Номер строки файла
+ * @param message Ошибка
+ * @note Исключение перехватывает loadScene() и превращает в текст error
  */
 [[noreturn]] void fail(int lineNo, const std::string& message) {
     throw std::runtime_error("line " + std::to_string(lineNo) + ": " + message);
 }
 
 /**
- * @brief Разбирает вектор x y z.
- * @param s      Текст значения.
- * @param lineNo Номер строки.
- * @return Разобранный вектор.
+ * @brief Разбирает вектор x y z
+ * @param s      Текст значения
+ * @param lineNo Номер строки
+ * @return Разобранный вектор
  */
 Vec3 parseVec3(const std::string& s, int lineNo) {
     std::istringstream iss(s);
@@ -54,10 +55,10 @@ Vec3 parseVec3(const std::string& s, int lineNo) {
 }
 
 /**
- * @brief Разбирает число с плавающей точкой; весь текст должен быть числом.
- * @param s      Текст значения.
- * @param lineNo Номер строки.
- * @return Значение.
+ * @brief Разбирает число с плавающей точкой; весь текст должен быть числом
+ * @param s      Текст значения
+ * @param lineNo Номер строки
+ * @return Значение
  */
 float parseFloat(const std::string& s, int lineNo) {
     size_t used = 0;
@@ -73,10 +74,10 @@ float parseFloat(const std::string& s, int lineNo) {
 }
 
 /**
- * @brief Разбирает целое число; весь текст должен быть числом.
- * @param s      Текст значения.
- * @param lineNo Номер строки.
- * @return Значение.
+ * @brief Разбирает целое число; весь текст должен быть числом
+ * @param s      Текст значения
+ * @param lineNo Номер строки
+ * @return Значение
  */
 int parseInt(const std::string& s, int lineNo) {
     size_t used = 0;
@@ -92,10 +93,10 @@ int parseInt(const std::string& s, int lineNo) {
 }
 
 /**
- * @brief Разбирает флаг: допустимы только 0/1 и false/true (иначе опечатка молча выключала бы опцию).
- * @param s      Текст значения.
- * @param lineNo Номер строки.
- * @return Значение флага.
+ * @brief Разбирает флаг из 0, 1, false или true
+ * @param s      Текст значения
+ * @param lineNo Номер строки
+ * @return Значение флага
  */
 bool parseBool(const std::string& s, int lineNo) {
     if (s == "1" || s == "true") return true;
@@ -105,13 +106,13 @@ bool parseBool(const std::string& s, int lineNo) {
 }
 
 /**
- * @brief Читает вершины, рёбра или грани из count строк .
- * @tparam Fn Функция вида void(std::istringstream&), парсящая одну строку.
- * @param file      Открытый файл сцены (позиция — сразу после заголовка блока).
- * @param count     Сколько строк читать.
- * @param[in,out] lineNo Номер текущей строки.
- * @param what      Название блока для сообщений об ошибках.
- * @param parseLine Разбор одной строки.
+ * @brief Читает блок вершин, рёбер или граней
+ * @tparam Fn Функция вида void(std::istringstream&), парсящая одну строку
+ * @param file      Открытый файл сцены (позиция -- сразу после заголовка блока)
+ * @param count     Сколько строк читать
+ * @param[in,out] lineNo Номер текущей строки
+ * @param what      Название блока для сообщений об ошибках
+ * @param parseLine Разбор одной строки
  */
 template <typename Fn>
 void readBlock(std::ifstream& file, int count, int& lineNo, const char* what, Fn parseLine) {
@@ -126,10 +127,9 @@ void readBlock(std::ifstream& file, int count, int& lineNo, const char* what, Fn
 }
 
 /**
- * @brief Проверяет, что индексы граней и рёбер указывают на существующие вершины.
- *
- * @param obj Проверяемый объект.
- * @throws std::runtime_error при неверном индексе.
+ * @brief Проверяет, что индексы граней и рёбер указывают на существующие вершины
+ * @param obj Проверяемый объект
+ * @throws std::runtime_error при неверном индексе
  */
 void validateObject(const SceneObject& obj) {
     const int vertexCount = static_cast<int>(obj.vertices.size());
@@ -150,15 +150,12 @@ void validateObject(const SceneObject& obj) {
 }
 
 /**
- * @brief Применяет ключ материала (color, metallic, ...) к материалу.
- *
- * Общая для секций [material], [object] и [terrain]: везде материал описывается одними и теми же ключами.
- *
- * @param[in,out] m Материал.
- * @param key       Ключ (в нижнем регистре).
- * @param value     Текст значения.
- * @param lineNo    Номер строки (для сообщений об ошибках).
- * @return true, если ключ относится к материалу и применен; false -- ключ чужой.
+ * @brief Применяет общий ключ материала для [material], [object] и [terrain]
+ * @param[in,out] m Материал
+ * @param key       Ключ (в нижнем регистре)
+ * @param value     Текст значения
+ * @param lineNo    Номер строки (для сообщений об ошибках)
+ * @return true, если ключ относится к материалу и применен; false -- ключ чужой
  */
 bool applyMaterialKey(Material& m, const std::string& key, const std::string& value, int lineNo) {
     if (key == "color")
@@ -179,10 +176,10 @@ bool applyMaterialKey(Material& m, const std::string& key, const std::string& va
 }
 
 /**
- * @brief Проверяет диапазоны параметров материала.
- * @param m     Материал.
- * @param owner Чей это материал (для сообщения об ошибке), например "object 'cube'".
- * @throws std::runtime_error, если параметр вне допустимых границ.
+ * @brief Проверяет диапазоны параметров материала
+ * @param m     Материал
+ * @param owner Чей это материал (для сообщения об ошибке), например "object 'cube'"
+ * @throws std::runtime_error, если параметр вне допустимых границ
  */
 void validateMaterial(const Material& m, const std::string& owner) {
     auto unit = [&](float v, const char* name) {
@@ -199,9 +196,9 @@ void validateMaterial(const Material& m, const std::string& owner) {
 }
 
 /**
- * @brief Проверяет свет и настройки трассировки.
- * @param scene Сцена.
- * @throws std::runtime_error при недопустимом значении.
+ * @brief Проверяет свет и настройки трассировки
+ * @param scene Сцена
+ * @throws std::runtime_error при недопустимом значении
  */
 void validateRender(const Scene& scene) {
     if (scene.light.intensity < 0.0f)
@@ -227,9 +224,9 @@ void validateRender(const Scene& scene) {
 }
 
 /**
- * @brief Проверяет допустимость параметров (размер, разрешение, размер плитки) террейна.
- * @param t Параметры террейна.
- * @throws std::runtime_error при недопустимом значении.
+ * @brief Проверяет допустимость параметров (размер, разрешение, размер плитки) террейна
+ * @param t Параметры террейна
+ * @throws std::runtime_error при недопустимом значении
  */
 void validateTerrain(const TerrainData& t) {
     if (t.size <= 0.0f)
@@ -243,10 +240,10 @@ void validateTerrain(const TerrainData& t) {
 }
 
 /**
- * @brief Парсинг сцены: секции, ключи, блоки данных, проверки, генерация рельефа.
- * @param path Путь к файлу.
- * @param[out] scene Заполняемая сцена.
- * @throws std::runtime_error при любой ошибке (loadScene() превратит её в сообщение).
+ * @brief Парсинг сцены: секции, ключи, блоки данных, проверки, генерация рельефа
+ * @param path Путь к файлу
+ * @param[out] scene Заполняемая сцена
+ * @throws std::runtime_error при любой ошибке (loadScene() превратит её в сообщение)
  */
 void parseScene(const std::string& path, Scene& scene) {
     std::ifstream file(path);
@@ -257,8 +254,7 @@ void parseScene(const std::string& path, Scene& scene) {
     Section section = Section::None;
     SceneObject* currentObject = nullptr;
 
-    // Библиотека именованных материалов. Секция [material] собирается в pending и попадает
-    // в библиотеку, когда заканчивается (началась другая секция или файл).
+    // Именованный материал сохраняется в конце секции
     std::map<std::string, Material> library;
     Material pending;
     std::string pendingName;
@@ -271,7 +267,7 @@ void parseScene(const std::string& path, Scene& scene) {
         validateMaterial(pending, "material '" + pendingName + "'");
         library[pendingName] = pending;
     };
-    // Ключ material = имя в [object] и [terrain] копирует материал из библиотеки.
+    // Ключ material копирует именованный материал в объект или террейн
     auto lookupMaterial = [&](const std::string& name, int lineNo) -> const Material& {
         auto it = library.find(name);
         if (it == library.end())
@@ -285,7 +281,7 @@ void parseScene(const std::string& path, Scene& scene) {
     while (std::getline(file, rawLine)) {
         ++lineNo;
         std::string line = trim(rawLine);
-        // Комментарий — всё после '#', в том числе в конце строки с ключом.
+        // Всё после '#' считается комментарием
         const size_t hash = line.find('#');
         if (hash != std::string::npos)
             line = trim(line.substr(0, hash));
@@ -295,12 +291,12 @@ void parseScene(const std::string& path, Scene& scene) {
         if (line.front() == '[' && line.back() == ']') {
             std::string name = trim(line.substr(1, line.size() - 2));
             std::transform(name.begin(), name.end(), name.begin(), ::tolower);
-            commitMaterial();   // закончилась предыдущая секция
+            commitMaterial();
             if (name == "camera") {
                 section = Section::Camera;
                 currentObject = nullptr;
             } else if (name == "terrain") {
-                // Секция [terrain] включает террейн; все ключи необязательны.
+                // Секция [terrain] включает террейн даже без параметров
                 section = Section::Terrain;
                 currentObject = nullptr;
                 scene.terrain.enabled = true;
@@ -334,7 +330,7 @@ void parseScene(const std::string& path, Scene& scene) {
         const std::string value = trim(line.substr(eq + 1));
         std::transform(key.begin(), key.end(), key.begin(), ::tolower);
 
-        if (key == "vertices" || key == "edges" || key == "faces") {
+        if (key == "vertices" || key == "edges" || key == "faces" || key == "motion_points") {
             if (!currentObject)
                 fail(lineNo, "'" + key + "' outside of [object]");
             const int count = parseInt(value, lineNo);
@@ -347,8 +343,27 @@ void parseScene(const std::string& path, Scene& scene) {
                         fail(lineNo, "bad vertex line");
                     currentObject->vertices.push_back(v);
                 });
+            } else if (key == "motion_points") {
+                auto& points = currentObject->motionPoints;
+                if (!points.empty())
+                    fail(lineNo, "duplicate motion_points block");
+                if (count < 2)
+                    fail(lineNo, "motion_points needs at least two points");
+                readBlock(file, count, lineNo, "motion points", [&](std::istringstream& iss) {
+                    Vec3 point;
+                    std::string extra;
+                    if (!(iss >> point.x >> point.y >> point.z) || (iss >> extra) ||
+                        !std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
+                        fail(lineNo, "expected three finite coordinates for a motion point");
+                    points.push_back(point);
+                });
+                const Vec3 first = points.front();
+                if (std::none_of(points.begin() + 1, points.end(), [&](const Vec3& p) {
+                        return p.x != first.x || p.y != first.y || p.z != first.z;
+                    }))
+                    fail(lineNo, "motion_points needs at least two distinct points");
             } else if (key == "edges") {
-                // Рёбра зарезервированы под каркасный режим: читаем и проверяем, но не рисуем.
+                // Рёбра проверяются и сохраняются для каркасного режима
                 readBlock(file, count, lineNo, "edges", [&](std::istringstream& iss) {
                     int a, b;
                     if (!(iss >> a >> b))
@@ -422,6 +437,12 @@ void parseScene(const std::string& path, Scene& scene) {
                 currentObject->lightColor = parseVec3(value, lineNo);
             else if (key == "light_radius")
                 currentObject->lightRadius = parseFloat(value, lineNo);
+            else if (key == "motion_speed") {
+                const float speed = parseFloat(value, lineNo);
+                if (!std::isfinite(speed) || speed <= 0.0f)
+                    fail(lineNo, "motion_speed must be finite and > 0");
+                currentObject->motionSpeed = speed;
+            }
             else if (key == "on_terrain")
                 currentObject->onTerrain = parseBool(value, lineNo);
             else if (key == "auto_orient")
@@ -474,8 +495,10 @@ void parseScene(const std::string& path, Scene& scene) {
         }
     }
 
-    commitMaterial();   // последняя секция файла
+    commitMaterial();   // Сохраняем материал из последней секции
     for (const SceneObject& obj : scene.objects) {
+        if (obj.motionSpeed && obj.motionPoints.empty())
+            throw std::runtime_error("object '" + obj.name + "': motion_speed requires motion_points");
         validateObject(obj);
         validateMaterial(obj.material, "object '" + obj.name + "'");
     }
@@ -485,7 +508,7 @@ void parseScene(const std::string& path, Scene& scene) {
     }
     validateRender(scene);
 
-    // Объекты-светильники: проверка и свечение по умолчанию
+    // Проверка светильников и настройка свечения
     int lightCount = 0;
     for (SceneObject& obj : scene.objects) {
         if (obj.lightIntensity < 0.0f)
@@ -497,8 +520,7 @@ void parseScene(const std::string& path, Scene& scene) {
         if (obj.lightIntensity <= 0.0f)
             continue;
         ++lightCount;
-        // Если не задано свечение материала, берем физически согласованное:
-        // у источника силы I и площади сечения pi*R^2 яркость поверхности равна I / (pi * R^2)
+        // Свечение по умолчанию равно I / (pi * R^2)
         const Vec3& e = obj.material.emission;
         if (e.x == 0.0f && e.y == 0.0f && e.z == 0.0f) {
             float localRadius = 0.0f;
@@ -514,14 +536,12 @@ void parseScene(const std::string& path, Scene& scene) {
         throw std::runtime_error("too many light objects (" + std::to_string(lightCount) +
                                  "), maximum is " + std::to_string(kMaxPointLights));
 
-    // Террейн генерируется в конце
     buildTerrain(scene.terrain);
     snapObjectsToTerrain(scene);
 }
 
 } // namespace
 
-// Документация — в scene_loader.h.
 bool loadScene(const std::string& path, Scene& scene, std::string& error) {
     try {
         parseScene(path, scene);

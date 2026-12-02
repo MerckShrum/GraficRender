@@ -1,6 +1,6 @@
 /**
  * @file bvh.cpp
- * @brief Реализация построения BVH (см. bvh.h).
+ * @brief Построение и обновление BVH
  */
 #include "GraficRender/bvh.h"
 
@@ -10,56 +10,79 @@
 
 namespace {
 
-/** @brief Ограничивающая коробка и центр одного треугольника. */
+/**
+ *@brief Границы и центр полигона
+ */
 struct TriBounds {
     float lo[3];
     float hi[3];
     float center[3];
 };
 
-/** @brief Построитель дерева: хранит исходные данные и результат. */
+constexpr float kBoundsPadding = 1e-4f;
+
+TriBounds triangleBounds(const GpuWorldTri& tri) {
+    TriBounds bounds {
+        {std::min({tri.v0.x, tri.v1.x, tri.v2.x}),
+         std::min({tri.v0.y, tri.v1.y, tri.v2.y}),
+         std::min({tri.v0.z, tri.v1.z, tri.v2.z})},
+        {std::max({tri.v0.x, tri.v1.x, tri.v2.x}),
+         std::max({tri.v0.y, tri.v1.y, tri.v2.y}),
+         std::max({tri.v0.z, tri.v1.z, tri.v2.z})},
+        {}
+    };
+    return bounds;
+}
+
+void setBounds(GpuBvhNode& node, const float* lo, const float* hi) {
+    node.boundsMin = {
+        lo[0] - kBoundsPadding,
+        lo[1] - kBoundsPadding,
+        lo[2] - kBoundsPadding,
+        0.0f
+    };
+    node.boundsMax = {
+        hi[0] + kBoundsPadding,
+        hi[1] + kBoundsPadding,
+        hi[2] + kBoundsPadding,
+        0.0f
+    };
+}
+
+/**
+ *@brief Билдер BVH
+ */
 class Builder {
 public:
     /**
-     * @param triangles Треугольники сцены.
-     * @param[out] result Куда записывается дерево.
+     * @param triangles Полигоны
+     * @param[out] result Куда записывается дерево
      */
     Builder(const std::vector<GpuWorldTri>& triangles, Bvh& result) : out(result) {
         bounds.resize(triangles.size());
         for (size_t i = 0; i < triangles.size(); ++i) {
-            const GpuFloat4* v[3] = {&triangles[i].v0, &triangles[i].v1, &triangles[i].v2};
             TriBounds& b = bounds[i];
-            for (int axis = 0; axis < 3; ++axis) {
-                float lo = component(*v[0], axis), hi = lo;
-                for (int k = 1; k < 3; ++k) {
-                    lo = std::min(lo, component(*v[k], axis));
-                    hi = std::max(hi, component(*v[k], axis));
-                }
-                b.lo[axis] = lo;
-                b.hi[axis] = hi;
-                b.center[axis] = 0.5f * (lo + hi);
-            }
+            b = triangleBounds(triangles[i]);
+            for (int axis = 0; axis < 3; ++axis)
+                b.center[axis] = 0.5f * (b.lo[axis] + b.hi[axis]);
         }
         out.order.resize(triangles.size());
         std::iota(out.order.begin(), out.order.end(), 0);
         out.nodes.reserve(triangles.size() / 2 + 1);
-        if (!triangles.empty()) build(0, static_cast<int>(triangles.size()));
+
+        if (!triangles.empty())
+            build(0, static_cast<int>(triangles.size()));
     }
 
 private:
-    /** @brief Компонента вектора по номеру оси (0 = x, 1 = y, 2 = z). */
-    static float component(const GpuFloat4& v, int axis) {
-        return axis == 0 ? v.x : (axis == 1 ? v.y : v.z);
-    }
-
     /**
-     * @brief Строит поддерево для треугольников order[lo, hi).
-     * @param lo Начало диапазона (включительно).
-     * @param hi Конец диапазона (не включая).
-     * @return Номер созданного узла.
+     * @brief Строит поддерево для треугольников order[lo, hi)
+     * @param lo Начало диапазона (включительно)
+     * @param hi Конец диапазона (не включая)
+     * @return Номер созданного узла
      */
     int build(int lo, int hi) {
-        // Коробка всех треугольников диапазона и коробка их центров.
+        // Границы треугольников и их центров
         float boxLo[3] = {1e30f, 1e30f, 1e30f}, boxHi[3] = {-1e30f, -1e30f, -1e30f};
         float cLo[3] = {1e30f, 1e30f, 1e30f}, cHi[3] = {-1e30f, -1e30f, -1e30f};
         for (int i = lo; i < hi; ++i) {
@@ -74,12 +97,10 @@ private:
 
         const int index = static_cast<int>(out.nodes.size());
         out.nodes.emplace_back();
-        // Запас в долю миллиметра: луч, скользящий по самому ребру коробки, не должен промахнуться.
-        const float pad = 1e-4f;
-        out.nodes[index].boundsMin = {boxLo[0] - pad, boxLo[1] - pad, boxLo[2] - pad, 0.0f};
-        out.nodes[index].boundsMax = {boxHi[0] + pad, boxHi[1] + pad, boxHi[2] + pad, 0.0f};
+        // Запас защищает от пропусков лучей на границе коробки
+        setBounds(out.nodes[index], boxLo, boxHi);
 
-        // Самая длинная ось коробки центров.
+        // Самая длинная ось границ центров
         int axis = 0;
         float extent = cHi[0] - cLo[0];
         for (int a = 1; a < 3; ++a) {
@@ -90,7 +111,7 @@ private:
         }
 
         const int count = hi - lo;
-        // Лист: мало треугольников либо все центры совпали (делить нечем).
+        // Лист при малом числе треугольников или совпадении их центров
         if (count <= kBvhLeafSize || extent <= 0.0f) {
             out.nodes[index].link = {lo, count, 0, 0};
             return index;
@@ -106,15 +127,41 @@ private:
         return index;
     }
 
-    Bvh& out;                          ///< Результат.
-    std::vector<TriBounds> bounds;     ///< Коробки треугольников.
+    Bvh& out;
+    std::vector<TriBounds> bounds;     ///< Коробки треугольников
 };
 
 } // namespace
 
-// Документация -- в bvh.h.
 Bvh buildBvh(const std::vector<GpuWorldTri>& triangles) {
     Bvh result;
     Builder builder(triangles, result);
     return result;
+}
+
+void refitBvh(Bvh& bvh, const std::vector<GpuWorldTri>& triangles) {
+    // Обратный обход обновляет потомков раньше родителей
+    for (size_t i = bvh.nodes.size(); i > 0; --i) {
+        GpuBvhNode& node = bvh.nodes[i - 1];
+        if (node.link.y > 0) {
+            TriBounds bounds = triangleBounds(triangles[bvh.order[node.link.x]]);
+            for (int k = 1; k < node.link.y; ++k) {
+                const TriBounds tri = triangleBounds(triangles[bvh.order[node.link.x + k]]);
+                for (int axis = 0; axis < 3; ++axis) {
+                    bounds.lo[axis] = std::min(bounds.lo[axis], tri.lo[axis]);
+                    bounds.hi[axis] = std::max(bounds.hi[axis], tri.hi[axis]);
+                }
+            }
+            setBounds(node, bounds.lo, bounds.hi);
+        } else {
+            const GpuBvhNode& left = bvh.nodes[i];
+            const GpuBvhNode& right = bvh.nodes[node.link.x];
+            node.boundsMin = {std::min(left.boundsMin.x, right.boundsMin.x),
+                              std::min(left.boundsMin.y, right.boundsMin.y),
+                              std::min(left.boundsMin.z, right.boundsMin.z), 0.0f};
+            node.boundsMax = {std::max(left.boundsMax.x, right.boundsMax.x),
+                              std::max(left.boundsMax.y, right.boundsMax.y),
+                              std::max(left.boundsMax.z, right.boundsMax.z), 0.0f};
+        }
+    }
 }
