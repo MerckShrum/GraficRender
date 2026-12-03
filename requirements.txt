@@ -1,0 +1,6 @@
+OpenCL 1.2+
+OpenGL 3.3+
+SDL2.dll 2.0.5+
+
+
+
